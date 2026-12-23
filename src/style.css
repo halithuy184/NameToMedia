@@ -38,7 +38,12 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--link); width: 
 .muted, .meta { color: var(--muted); }
 .meta { font-size: .87rem; }
 .error { color: var(--danger); }
-.update { display: flex; align-items: center; justify-content: center; gap: 1rem; flex-wrap: wrap; padding: .5rem 1.25rem; background: var(--surface); border-bottom: 1px solid var(--line); }
+.foot { display: flex; flex-wrap: wrap; gap: .1rem 1rem; padding: .4rem 1.25rem; font-size: .85rem; color: var(--muted); background: var(--rail); border-top: 1px solid var(--line); }
+.foot .by { margin-left: auto; color: var(--text); font-family: var(--display); }
+.foot .ready { font-weight: 650; }
+.notes { max-height: 45vh; overflow-y: auto; }
+.notes ul { margin: 0; padding-left: 1.2rem; }
+.notes li { margin: .3rem 0; }
 
 .desk { flex: 1; min-height: 0; display: grid; grid-template: "rail main" 1fr "dock main" auto / 292px minmax(0, 1fr); }
 .rail { grid-area: rail; overflow-y: auto; background: var(--rail); padding: 1.1rem 1.25rem; }
@@ -60,6 +65,8 @@ legend { padding: 0; color: var(--muted); margin-bottom: .5rem; }
 .choices label input, .biblio input, .theme input { margin-top: .22rem; }
 .choices label { padding: .2rem 0; }
 .choices .sub { margin-left: 1.6rem; }
+.choices .count { align-items: center; }
+.choices .count input { width: 5.2rem; margin: 0; padding: .2rem .4rem; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
 .choices .sub:has(:disabled) { opacity: .5; cursor: default; }
 .biblio { padding-top: .75rem; border-top: 1px solid var(--line); }
 .dock p { overflow-wrap: anywhere; }
@@ -142,7 +149,7 @@ dialog form { display: grid; gap: 1.15rem; }
 .folder > :first-child { min-width: 0; overflow-wrap: anywhere; color: var(--muted); }
 .maker { display: flex; align-items: center; gap: 1rem; padding-top: 1.15rem; border-top: 1px solid var(--line); }
 .maker-logo { flex: none; background: #fff; border-radius: 6px; padding: .5rem; line-height: 0; }
-.end { text-align: right; }
+.end { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; }
 
 @media (max-width: 860px) { .desk { grid-template-columns: 240px minmax(0, 1fr); } .bio { grid-template-columns: 1fr; } }
 @media (prefers-reduced-motion: reduce) { .wait::before { animation-duration: 3s; } }

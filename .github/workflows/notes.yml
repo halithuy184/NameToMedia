@@ -1,0 +1,24 @@
+name: Sürüm notlarını eşitle
+
+# CHANGELOG.md değişince yayımlanmış sürümlerin açıklamalarını da günceller.
+on:
+  push:
+    branches: [main]
+    paths: [CHANGELOG.md]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for tag in $(gh release list --exclude-drafts --json tagName --jq '.[].tagName'); do
+            bash .github/notes.sh "${tag#v}" > notes.md
+            if [ -s notes.md ]; then gh release edit "$tag" --notes-file notes.md; fi
+          done

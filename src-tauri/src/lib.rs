@@ -62,7 +62,7 @@ fn load_settings(app: &AppHandle) -> Settings {
         let base = app.path().download_dir().or_else(|_| app.path().home_dir());
         s.folder = base.unwrap_or_default().join("NameToMedia").to_string_lossy().into();
     }
-    s.image_limit = s.image_limit.clamp(200, 1000);
+    s.image_limit = s.image_limit.clamp(10, 5000);
     s
 }
 
@@ -86,7 +86,7 @@ fn save_settings(
     state: State<App>,
     mut settings: Settings,
 ) -> Result<(), String> {
-    settings.image_limit = settings.image_limit.clamp(200, 1000);
+    settings.image_limit = settings.image_limit.clamp(10, 5000);
     let mut current = state.settings.lock().unwrap();
     if settings.theme != current.theme {
         apply_theme(&window, &settings.theme);
@@ -304,12 +304,23 @@ fn open_link(url: String) -> Result<(), String> {
     }
 }
 
+#[derive(Clone, Serialize)]
+struct NewVersion {
+    version: String,
+    notes: String,
+}
+
+fn describe(u: &Update) -> NewVersion {
+    NewVersion { version: u.version.clone(), notes: u.body.clone().unwrap_or_default() }
+}
+
 /// Yeni sürüm varsa indirir, imzasını doğrular ve kurulmaya hazır tutar.
+/// İndirme sürerken "update-progress" olayıyla yüzde bildirir.
 #[tauri::command]
-async fn check_update(app: AppHandle, state: State<'_, App>) -> Result<Option<String>, String> {
+async fn check_update(app: AppHandle, state: State<'_, App>) -> Result<Option<NewVersion>, String> {
     let _one_at_a_time = state.checking.lock().await;
     if let Some((u, _)) = &*state.update.lock().unwrap() {
-        return Ok(Some(u.version.clone()));
+        return Ok(Some(describe(u)));
     }
     #[allow(unused_mut)]
     let mut builder = app.updater_builder();
@@ -325,13 +336,22 @@ async fn check_update(app: AppHandle, state: State<'_, App>) -> Result<Option<St
     let Some(update) = builder.build().map_err(failed)?.check().await.map_err(failed)? else {
         return Ok(None);
     };
-    let bytes = update.download(|_, _| {}, || {}).await.map_err(|e| {
+    let (mut got, mut last) = (0u64, 0u64);
+    let progress = |chunk: usize, total: Option<u64>| {
+        got += chunk as u64;
+        let percent = total.filter(|t| *t > 0).map_or(0, |t| (got * 100 / t).min(100));
+        if percent != last {
+            last = percent;
+            let _ = app.emit("update-progress", percent);
+        }
+    };
+    let bytes = update.download(progress, || {}).await.map_err(|e| {
         eprintln!("güncelleme: {e}");
         "Güncelleme indirilemedi veya doğrulanamadı.".to_string()
     })?;
-    let version = update.version.clone();
+    let new = describe(&update);
     *state.update.lock().unwrap() = Some((update, bytes));
-    Ok(Some(version))
+    Ok(Some(new))
 }
 
 #[tauri::command]

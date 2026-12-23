@@ -44,7 +44,8 @@ function applySettings() {
   document.querySelector(`[name=theme][value="${settings.theme}"]`).checked = true;
   $("folder").textContent = settings.folder;
   document.querySelector("[data-cat=companyImages]").disabled = !settings.categories.images;
-  $("limit").value = [200, 400, 600, 800, 1000].find((n) => n >= settings.imageLimit);
+  $("limit").disabled = !settings.categories.images;
+  $("limit").value = settings.imageLimit;
   $("size").value = settings.originalSize ? "original" : "large";
 }
 
@@ -286,34 +287,59 @@ $("open-folder").onclick = () => invoke("open_folder", { path: lastFolder }).cat
 
 // ---------------------------------------------------------------- Güncelleme
 
-async function checkUpdate(manual) {
-  if (manual) { $("check-update").disabled = true; $("update-state").textContent = "Denetleniyor"; }
+let ready = null; // indirilmiş, kurulmayı bekleyen sürüm
+
+function updateState(text) {
+  $("update-state").textContent = text;
+  $("update-chip").textContent = text;
+}
+
+function showUpdate() {
+  $("update-title").textContent = `NameToMedia ${ready.version} hazır`;
+  const items = ready.notes.split("\n").filter((l) => /^\s*[-*] /.test(l))
+    .map((l) => el("li", {}, l.replace(/^\s*[-*] /, "").replace(/\*\*|`/g, "")));
+  $("update-notes").replaceChildren(items.length ? el("ul", {}, ...items) : el("p", {}, "Yeni sürüm indirildi ve doğrulandı."));
+  $("update-error").hidden = true;
+  if ($("settings").open) $("settings").close();
+  if (!$("update").open) $("update").showModal();
+}
+
+/** Her açılışta kendiliğinden çalışır; bulduğu sürümü indirip kurmayı önerir. */
+async function checkUpdate() {
+  if (ready) return showUpdate();
+  $("check-update").disabled = $("update-chip").disabled = true;
+  updateState("Güncelleme denetleniyor");
   try {
-    const version = await invoke("check_update");
-    if (version) {
-      $("update-text").textContent = `Yeni sürüm hazır: ${version}`;
-      $("update-bar").hidden = false;
-    }
-    $("update-state").textContent = version ? `Yeni sürüm hazır: ${version}` : "Program güncel.";
+    ready = await invoke("check_update");
+    updateState(ready ? `Yeni sürüm hazır: ${ready.version}` : "Program güncel");
+    $("update-chip").classList.toggle("ready", Boolean(ready));
+    if (ready) showUpdate();
   } catch (e) {
-    // Açılışta sessiz kalır; internet yokken program yine kullanılabilir.
-    if (manual) $("update-state").textContent = String(e);
+    updateState(String(e));
   } finally {
-    $("check-update").disabled = false;
+    $("check-update").disabled = $("update-chip").disabled = false;
   }
 }
-$("check-update").onclick = () => checkUpdate(true);
+$("check-update").onclick = checkUpdate;
+$("update-chip").onclick = checkUpdate;
 $("update-now").onclick = async () => {
   $("update-now").disabled = true;
-  try { await invoke("install_update"); }
-  catch (e) { $("update-text").textContent = String(e); }
+  try {
+    await invoke("install_update");
+  } catch (e) {
+    $("update-error").textContent = String(e);
+    $("update-error").hidden = false;
+  }
   $("update-now").disabled = false;
 };
 
 // ---------------------------------------------------------------- Başlangıç
 
 $("open-settings").onclick = () => $("settings").showModal();
-$("limit").onchange = () => change({ imageLimit: Number($("limit").value) });
+$("limit").onchange = () => {
+  const n = Math.round(Number($("limit").value));
+  change({ imageLimit: Number.isFinite(n) && n > 0 ? Math.min(5000, Math.max(10, n)) : settings.imageLimit });
+};
 $("size").onchange = () => change({ originalSize: $("size").value === "original" });
 $("pick").onclick = async () => { const folder = await invoke("pick_folder"); if (folder) change({ folder }); };
 document.querySelectorAll("[name=theme]").forEach((r) => (r.onchange = () => change({ theme: r.value })));
@@ -344,6 +370,8 @@ $("bibliography").onchange = () => {
     $("bar-progress").value = done;
     if (!$("cancel").disabled) status(`İndiriliyor: ${done} / ${total} resim`);
   });
-  $("version").textContent = await window.__TAURI__.app.getVersion();
-  checkUpdate(false);
+  await listen("update-progress", ({ payload }) => updateState(`Yeni sürüm indiriliyor: %${payload}`));
+  const version = await window.__TAURI__.app.getVersion();
+  document.querySelectorAll(".version").forEach((v) => (v.textContent = version));
+  checkUpdate();
 })();

@@ -8,11 +8,6 @@
   <script src="app.js" defer></script>
 </head>
 <body>
-  <div id="update-bar" class="update" role="status" hidden>
-    <span id="update-text"></span>
-    <button id="update-now" class="primary small">Güncelle ve yeniden başlat</button>
-  </div>
-
   <div class="desk">
     <aside class="rail">
       <header class="brand">
@@ -28,6 +23,7 @@
         <fieldset class="choices">
           <legend>Neler toplansın?</legend>
           <label><input type="checkbox" data-cat="images"> Resimler</label>
+          <label class="sub count">En fazla <input type="number" id="limit" min="10" max="5000" step="10" inputmode="numeric"> resim</label>
           <label class="sub"><input type="checkbox" data-cat="companyImages"> Bağlı şirketlerin logoları ve binaları</label>
           <label><input type="checkbox" data-cat="bio"> Biyografi</label>
           <label><input type="checkbox" data-cat="companies"> Şirketler</label>
@@ -56,6 +52,24 @@
     </main>
   </div>
 
+  <footer class="foot">
+    <span>Sürüm <span class="version"></span></span>
+    <button type="button" id="update-chip" class="link"></button>
+    <span class="by">Designed by Huy Software</span>
+  </footer>
+
+  <dialog id="update" aria-labelledby="update-title">
+    <form method="dialog">
+      <h2 id="update-title"></h2>
+      <div id="update-notes" class="notes"></div>
+      <p id="update-error" class="error" role="alert" hidden></p>
+      <div class="end">
+        <button class="quiet">Sonra</button>
+        <button type="button" id="update-now" class="primary" autofocus>Güncelle ve yeniden başlat</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="settings" aria-labelledby="settings-title">
     <form method="dialog">
       <h2 id="settings-title">Ayarlar</h2>
@@ -69,9 +83,6 @@
         <span id="folder-label">İndirme klasörü</span>
         <div class="folder"><output id="folder" aria-labelledby="folder-label"></output><button type="button" id="pick" class="quiet">Değiştir</button></div>
       </div>
-      <label class="field">En fazla resim sayısı
-        <select id="limit"><option>200</option><option>400</option><option>600</option><option>800</option><option>1000</option></select>
-      </label>
       <label class="field">Resim boyutu
         <select id="size"><option value="large">Büyük (en çok 1920 piksel genişlik)</option><option value="original">Orijinal (daha büyük dosyalar)</option></select>
       </label>
@@ -81,7 +92,7 @@
       </div>
       <div class="maker">
         <span class="maker-logo"><img src="assets/huysoftware.png" alt="Huy Software" width="82" height="70"></span>
-        <p>NameToMedia <span id="version"></span><br>Huy Software tarafından geliştirildi.</p>
+        <p>NameToMedia <span class="version"></span><br>Huy Software tarafından geliştirildi.</p>
       </div>
       <div class="end"><button class="primary">Kapat</button></div>
     </form>

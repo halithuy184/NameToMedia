@@ -1,6 +1,7 @@
 name: Yayınla
 
 # Sürüm çıkarmak için: src-tauri/tauri.conf.json ve Cargo.toml içindeki sürümü artır,
+# CHANGELOG.md'ye o sürümün başlığını ve maddelerini ekle,
 # sonra aynı sürümle etiket gönder:  git tag v0.1.1 && git push origin v0.1.1
 on:
   push:
@@ -37,6 +38,14 @@ jobs:
           version=$(grep -m1 '"version"' src-tauri/tauri.conf.json | cut -d'"' -f4)
           test "v$version" = "$GITHUB_REF_NAME" || { echo "::error::Etiket $GITHUB_REF_NAME, program sürümü $version"; exit 1; }
 
+      - name: Sürüm notları
+        id: notes
+        shell: bash
+        run: |
+          notes=$(bash .github/notes.sh "${GITHUB_REF_NAME#v}")
+          test -n "$notes" || { echo "::error::CHANGELOG.md içinde $GITHUB_REF_NAME yok"; exit 1; }
+          { echo "body<<NOTES_END"; echo "$notes"; echo "NOTES_END"; } >> "$GITHUB_OUTPUT"
+
       - name: Linux kitaplıkları
         if: runner.os == 'Linux'
         run: |
@@ -60,12 +69,38 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+          # İki işlemci için derlenen macOS sürümünde bu adım yarım saati buluyordu.
+          CARGO_PROFILE_RELEASE_LTO: ${{ runner.os == 'macOS' && 'off' || 'thin' }}
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ runner.os == 'macOS' && '16' || '1' }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: NameToMedia ${{ github.ref_name }}
-          releaseBody: Bilgisayarınıza uygun dosyayı aşağıdan indirin.
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: true
           args: ${{ matrix.args }}
+
+      # Gerçek kurulum: eski AppData kopyasının üzerine yeni sürüm Program Files'a geçmeli.
+      - name: Windows kurulumunu dene
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $key = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\NameToMedia'
+          $old = "$env:RUNNER_TEMP\old-setup.exe"
+          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v0.2.0/NameToMedia_0.2.0_x64-setup.exe"
+          $hasOld = $true
+          try { Invoke-WebRequest $url -OutFile $old } catch { $hasOld = $false; Write-Host "v0.2.0 yayında değil, geçiş denenmedi" }
+          if ($hasOld) {
+            Start-Process $old -ArgumentList '/S' -Wait
+            if (-not (Test-Path "HKCU:\$key")) { throw 'Eski sürüm kurulamadı' }
+          }
+          $new = (Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe).FullName
+          Start-Process $new -ArgumentList '/P', '/UPDATE' -Wait
+          $exe = "$env:ProgramFiles\NameToMedia\nametomedia.exe"
+          if (-not (Test-Path $exe)) { throw "Program Files içinde yok: $exe" }
+          if (Test-Path "HKCU:\$key") { throw 'Eski kopya kaldırılmadı' }
+          if (Test-Path "$env:LOCALAPPDATA\NameToMedia\nametomedia.exe") { throw 'Eski dosyalar duruyor' }
+          $v = (Get-ItemProperty "HKLM:\$key").DisplayVersion
+          Write-Host "Kuruldu: $exe, sürüm $v, eski sürümden geçiş: $hasOld"
 
   # Üç sistem de hazır olmadan sürüm görünmez; yarım güncelleme dağıtılmaz.
   publish:

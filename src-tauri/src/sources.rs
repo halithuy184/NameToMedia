@@ -196,7 +196,7 @@ pub async fn candidates(http: &Http, name: &str) -> Res<Vec<Candidate>> {
 pub async fn subject(http: &Http, query: &str, id: Option<String>) -> Res<Subject> {
     let mut out = Subject { id: id.clone(), ..Default::default() };
     if let Some(id) = id {
-        out.entity = entities(http, &[id.clone()], "labels|descriptions|claims|sitelinks")
+        out.entity = entities(http, &[id.clone()], "labels|aliases|descriptions|claims|sitelinks")
             .await?
             .remove(&id)
             .unwrap_or_default();
@@ -211,6 +211,21 @@ pub async fn subject(http: &Http, query: &str, id: Option<String>) -> Res<Subjec
     if out.names.is_empty() || fold(query).contains(' ') {
         out.names.push(query.into());
     }
+    // Diğer adlar yalnızca en az iki kelimeyse kullanılır; tek kelimelik lakap başkasını getirir.
+    let other: Vec<String> = LANGS
+        .iter()
+        .flat_map(|l| out.entity["aliases"][l].as_array().into_iter().flatten())
+        .filter_map(|a| a["value"].as_str().map(String::from))
+        .filter(|a| fold(a).contains(' '))
+        .take(4)
+        .collect();
+    out.names.extend(other);
+    // Dosya adlarının çoğu Türkçe harfsiz yazılır: "Abdullah Kigili"
+    let plain: Vec<String> = out.names.iter().map(|n| fold(n)).collect();
+    out.names.extend(plain);
+    let mut seen = HashSet::new();
+    out.names.retain(|n| !n.is_empty() && seen.insert(n.to_lowercase()));
+    out.names.truncate(8);
     Ok(out)
 }
 
@@ -350,7 +365,7 @@ async fn category_images(http: &Http, category: &str, limit: usize) -> Res<Vec<(
         let left = limit.saturating_sub(out.len());
         out.extend(commons_pages(http, &images, left).await?);
         visited += 1;
-        if out.len() >= limit || visited >= 40 {
+        if out.len() >= limit || visited >= (limit / 25).max(40) {
             break;
         }
         if depth < 3 {
@@ -436,6 +451,37 @@ async fn openverse(http: &Http, names: &[String], pages: usize) -> Res<Vec<Image
     Ok(out)
 }
 
+/// Farklı dillerdeki Wikipedia maddelerinde kullanılan ortak dosyalar.
+async fn article_images(http: &Http, subject: &Subject) -> Vec<(Image, String)> {
+    let mut titles: Vec<String> = vec![];
+    for lang in ["tr", "en", "az", "de", "fr", "es", "it", "ru"] {
+        let Some(title) = subject.entity["sitelinks"][format!("{lang}wiki")]["title"].as_str() else {
+            continue;
+        };
+        let q = [
+            ("action", "query"),
+            ("format", "json"),
+            ("formatversion", "2"),
+            ("prop", "images"),
+            ("imlimit", "100"),
+            ("titles", title),
+        ];
+        let url = format!("https://{lang}.wikipedia.org/w/api.php");
+        let Ok(data) = get_json(http, &url, &q).await else { continue };
+        for i in data["query"]["pages"][0]["images"].as_array().into_iter().flatten() {
+            let file = i["title"].as_str().and_then(|t| t.split_once(':')).map(|t| format!("File:{}", t.1));
+            if let Some(f) = file.filter(|f| !f.to_lowercase().ends_with(".svg") && !titles.contains(f)) {
+                titles.push(f);
+            }
+        }
+    }
+    let mut out = vec![];
+    for chunk in titles.chunks(50).take(4) {
+        out.extend(commons_pages(http, &[("titles", &chunk.join("|"))], 1).await.unwrap_or_default());
+    }
+    out
+}
+
 /// Kişinin (veya aranan kurumun) kendi resimleri ve onunla dolaylı ilgili olanlar.
 pub async fn images(http: &Http, subject: &Subject, limit: usize) -> Res<Vec<Image>> {
     let portraits = file_titles(&subject.entity, "P18").join("|");
@@ -473,8 +519,18 @@ pub async fn images(http: &Http, subject: &Subject, limit: usize) -> Res<Vec<Ima
         let text = commons_search(http, &text_query, limit).await.unwrap_or_default();
         (depicts, titled.map(|t| [t, text].concat()))
     };
-    let (main, cat, (depicts, text), open) =
-        tokio::join!(main, cat, searches, openverse(http, &subject.names, 5));
+    let ascii = [fold(&subject.names[0])];
+    let web = async {
+        let found = openverse(http, &subject.names, 5).await;
+        if fold(&subject.names[0]) == subject.names[0].to_lowercase() {
+            return found;
+        }
+        // Türkçe harfli adlar bir de harfleri sadeleştirilerek aranır.
+        let plain = openverse(http, &ascii, 3).await.unwrap_or_default();
+        found.map(|f| [f, plain].concat())
+    };
+    let (main, cat, (depicts, text), open, article) =
+        tokio::join!(main, cat, searches, web, article_images(http, subject));
     let mut failures = vec![];
     let mut take = |r: Res<Vec<(Image, String)>>| {
         r.unwrap_or_else(|e| {
@@ -486,7 +542,7 @@ pub async fn images(http: &Http, subject: &Subject, limit: usize) -> Res<Vec<Ima
     let about = |text: &str| mentions(text, &subject.names);
     let main = take(main);
     let (named, unnamed): (Vec<_>, Vec<_>) =
-        [take(cat), take(depicts)].concat().into_iter().partition(|(_, ctx)| about(ctx));
+        [take(cat), take(depicts), article].concat().into_iter().partition(|(_, ctx)| about(ctx));
     let searched: Vec<_> = take(text).into_iter().filter(|(_, ctx)| about(ctx)).collect();
     let open = open.unwrap_or_else(|e| {
         failures.push(e);
@@ -501,6 +557,9 @@ pub async fn images(http: &Http, subject: &Subject, limit: usize) -> Res<Vec<Ima
         .map(|(i, _)| i)
         .chain(open)
         .partition(|i| !namesake(i));
+    // Çok küçük resimler kendi grubunun sonuna gider.
+    let mut own = own;
+    own.sort_by_key(|i| i.width * i.height < 250_000 && i.width > 0);
     let related = places.into_iter().chain(unnamed.into_iter().map(|(i, _)| i)).map(|mut i| {
         i.group = "related";
         i
@@ -595,28 +654,45 @@ pub async fn company_images(http: &Http, links: &[Connection], limit: usize) -> 
         }
     }
 
-    let sources: Vec<(bool, String, String)> = links
+    // Yalnızca anılan kurumlardan logo ve ana resim yeter; arşivleri aranan kişiyi göstermez.
+    let sources: Vec<(String, String)> = links
         .iter()
-        .filter_map(|l| Some((l.institution, l.name.clone(), text_value(&l.entity, "P373")?)))
+        .filter(|l| !l.institution)
+        .filter_map(|l| Some((l.name.clone(), text_value(&l.entity, "P373")?)))
         .collect();
-    let firms = sources.iter().filter(|s| !s.0).count().max(1);
+    let firms = sources.len().max(1);
     let firm_cap = (limit / firms).clamp(30, 200);
     let mut lists: Vec<(usize, Vec<Image>)> = stream::iter(sources.into_iter().enumerate())
-        .map(|(n, (institution, name, cat))| {
-            let cap = if institution { 25 } else { firm_cap };
-            async move {
-                let mut found = company_category(http, &cat, cap).await;
-                for i in &mut found {
-                    i.group = if fold(&i.title).split(' ').any(|w| w.starts_with("logo")) { "logo" } else { "company" };
-                    i.about = name.clone();
-                }
-                (n, found)
+        .map(|(n, (name, cat))| async move {
+            let mut found = company_category(http, &cat, firm_cap).await;
+            for i in &mut found {
+                i.group = if fold(&i.title).split(' ').any(|w| w.starts_with("logo")) { "logo" } else { "company" };
+                i.about = name.clone();
             }
+            (n, found)
         })
         .buffer_unordered(3)
         .collect()
         .await;
     lists.sort_by_key(|l| l.0);
+
+    // Commons kategorisi olmayan şirketler adlarıyla aranır.
+    for l in links.iter().filter(|l| !l.institution && text_value(&l.entity, "P373").is_none()).take(12) {
+        let name = [l.name.split(" (").next().unwrap_or(&l.name).to_string()];
+        let query = format!("intitle:\"{}\"", name[0].replace('"', " "));
+        let mut found: Vec<Image> = commons_search(http, &query, 40)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(i, _)| i)
+            .filter(|i| mentions(&i.title, &name))
+            .collect();
+        for i in &mut found {
+            i.group = if fold(&i.title).split(' ').any(|w| w.starts_with("logo")) { "logo" } else { "company" };
+            i.about = l.name.clone();
+        }
+        lists.push((lists.len(), found));
+    }
 
     let total: usize = known.len() + lists.iter().map(|l| l.1.len()).sum::<usize>();
     if total < limit {
@@ -878,7 +954,7 @@ pub struct Connection {
     pub name: String,
     pub relation: String,
     pub entity: Value,
-    /// Okul, takım, parti gibi: resimleri alınır ama şirket listesinde gösterilmez.
+    /// Takım, federasyon, parti gibi: logosu alınır ama şirket listesinde gösterilmez.
     pub institution: bool,
 }
 
@@ -924,6 +1000,71 @@ async fn statement_search(http: &Http, terms: &[String]) -> Res<Vec<String>> {
         .flatten()
         .filter_map(|h| h["title"].as_str().map(String::from))
         .collect())
+}
+
+/// Marka, şirket, kulüp veya federasyon mu? Okul, ülke ve şehirler sayılmaz.
+fn is_mentioned_org(e: &Value) -> bool {
+    let kinds = ids(e, "P31");
+    let brand = kinds.iter().any(|k| ["Q431289", "Q4830453", "Q783794", "Q6881511"].contains(&k.as_str()));
+    let place = ["P1082", "P36", "P297", "P2196"].iter().any(|p| !values(e, p).is_empty());
+    let name = ["tr", "en"].map(|l| fold(e["labels"][l]["value"].as_str().unwrap_or_default())).join(" ");
+    let school = ["lise", "okul", "univers", "school", "college", "akademi", "academy", "fakulte"]
+        .iter()
+        .any(|s| name.split(' ').any(|w| w.starts_with(s)));
+    (brand || is_org(e)) && !is_human(e) && !place && !school
+}
+
+/// Wikipedia maddesinin giriş bölümündeki bağlantıların Wikidata kimlikleri.
+async fn lead_links(http: &Http, subject: &Subject) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for lang in ["tr", "en"] {
+        let Some(title) = subject.entity["sitelinks"][format!("{lang}wiki")]["title"].as_str() else {
+            continue;
+        };
+        let url = format!("https://{lang}.wikipedia.org/w/api.php");
+        // Bilgi kutusu ve altlıktaki toplu bağlantılar girmesin diye giriş metni okunur.
+        let q = [
+            ("action", "query"),
+            ("format", "json"),
+            ("formatversion", "2"),
+            ("prop", "revisions"),
+            ("rvprop", "content"),
+            ("rvslots", "main"),
+            ("rvsection", "0"),
+            ("titles", title),
+        ];
+        let Ok(data) = get_json(http, &url, &q).await else { continue };
+        let text = s(&data["query"]["pages"][0]["revisions"][0]["slots"]["main"]["content"]);
+        let mut titles = vec![];
+        for part in text.split("[[").skip(1) {
+            let target = part.split("]]").next().unwrap_or("").split(['|', '#']).next().unwrap_or("").trim();
+            if !target.is_empty() && !target.contains(':') && !titles.contains(&target) {
+                titles.push(target);
+            }
+        }
+        titles.truncate(50);
+        if titles.is_empty() {
+            continue;
+        }
+        let q = [
+            ("action", "query"),
+            ("format", "json"),
+            ("formatversion", "2"),
+            ("prop", "pageprops"),
+            ("ppprop", "wikibase_item"),
+            ("redirects", "1"),
+            ("titles", &titles.join("|")),
+        ];
+        let Ok(data) = get_json(http, &url, &q).await else { continue };
+        for p in data["query"]["pages"].as_array().into_iter().flatten() {
+            if let Some(id) = p["pageprops"]["wikibase_item"].as_str() {
+                if !out.iter().any(|x| x == id) {
+                    out.push(id.into());
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Doğrudan bağlı şirketler, onların çatı şirketleri ve aynı çatının altındakiler.
@@ -1040,13 +1181,28 @@ pub async fn connections(http: &Http, subject: &Subject) -> Res<Vec<Connection>>
         }
     }
 
-    // 4. Okul, takım, parti ve üyelikler: yalnızca resimleri için
-    let schools: Vec<String> = ["P54", "P69", "P102", "P463"]
-        .iter()
-        .flat_map(|p| ids(me, p).into_iter().take(4))
-        .collect();
-    let info = entities(http, &schools, PROPS).await?;
-    for cid in &schools {
+    // 4. Wikidata'da bağı yazılmamış kurumlar: Wikipedia maddesinin girişinde anılanlar
+    if is_human(me) && out.len() < 8 {
+        let near = lead_links(http, subject).await;
+        let info = entities(http, &near, PROPS).await?;
+        let surname = fold(&subject.names[0]).split(' ').next_back().unwrap_or_default().to_string();
+        let namesake = |c: &str| {
+            info.get(c).is_some_and(|e| fold(&label(e, "labels")).split(' ').any(|w| w == surname))
+        };
+        let mut near: Vec<&String> = near.iter().filter(|c| info.get(*c).is_some_and(is_mentioned_org)).collect();
+        near.sort_by_key(|c| !namesake(c));
+        for cid in near.into_iter().take(8) {
+            let e = &info[cid];
+            let relation = if namesake(cid) { "Aynı adı taşıyan marka" } else { "Vikipedi maddesinde anılıyor" };
+            add(&mut out, cid, e, relation.into(), !namesake(cid));
+        }
+    }
+
+    // 5. Oynadığı takım ve partisi. Okullar bilerek alınmaz: kişiyi değil binayı gösterirler.
+    let teams: Vec<String> =
+        ["P54", "P102"].iter().flat_map(|p| ids(me, p).into_iter().take(4)).collect();
+    let info = entities(http, &teams, PROPS).await?;
+    for cid in &teams {
         if let Some(e) = info.get(cid) {
             add(&mut out, cid, e, String::new(), true);
         }
@@ -1327,6 +1483,12 @@ mod tests {
                 println!("  [{}] {}", i.about, i.title);
             }
         }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_little_known_person() {
+        show_companies("Abdullah Kığılı", 200).await;
     }
 
     #[tokio::test]

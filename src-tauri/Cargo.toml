@@ -1,6 +1,6 @@
 [package]
 name = "nametomedia"
-version = "0.2.0"
+version = "0.3.0"
 description = "Bir isim hakkında resim, haber ve şirket bilgisi toplayan masaüstü uygulaması"
 authors = ["Huy Software"]
 edition = "2021"
