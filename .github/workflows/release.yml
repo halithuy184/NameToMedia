@@ -1,0 +1,78 @@
+name: Yayınla
+
+# Sürüm çıkarmak için: src-tauri/tauri.conf.json ve Cargo.toml içindeki sürümü artır,
+# sonra aynı sürümle etiket gönder:  git tag v0.1.1 && git push origin v0.1.1
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            args: ""
+            targets: ""
+          - platform: ubuntu-22.04
+            args: ""
+            targets: ""
+          - platform: macos-latest
+            args: "--target universal-apple-darwin"
+            targets: "aarch64-apple-darwin,x86_64-apple-darwin"
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Etiket ile program sürümü aynı mı?
+        shell: bash
+        run: |
+          version=$(grep -m1 '"version"' src-tauri/tauri.conf.json | cut -d'"' -f4)
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "::error::Etiket $GITHUB_REF_NAME, program sürümü $version"; exit 1; }
+
+      - name: Linux kitaplıkları
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Testler
+        working-directory: src-tauri
+        run: cargo test --locked
+
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: NameToMedia ${{ github.ref_name }}
+          releaseBody: Bilgisayarınıza uygun dosyayı aşağıdan indirin.
+          releaseDraft: true
+          args: ${{ matrix.args }}
+
+  # Üç sistem de hazır olmadan sürüm görünmez; yarım güncelleme dağıtılmaz.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - run: gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}

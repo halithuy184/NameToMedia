@@ -1,0 +1,50 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "NameToMedia",
+  "version": "0.1.0",
+  "identifier": "com.huysoftware.nametomedia",
+  "build": { "frontendDist": "../src" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "NameToMedia",
+        "width": 1120,
+        "height": 780,
+        "minWidth": 720,
+        "minHeight": 560,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data: https://thumb.wikimedia.org https://upload.wikimedia.org https://api.openverse.org; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "deb", "rpm", "appimage", "app", "dmg"],
+    "publisher": "Huy Software",
+    "copyright": "© 2026 Huy Software",
+    "category": "Utility",
+    "shortDescription": "İsimden medyaya: resim, haber ve şirket bilgisi",
+    "createUpdaterArtifacts": true,
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": { "installMode": "currentUser", "languages": ["Turkish", "English"], "displayLanguageSelector": false }
+    },
+    "macOS": { "signingIdentity": "-", "minimumSystemVersion": "11.0" }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERFOTAxODI5QzkzMkIxOTAKUldTUXNUTEpLUmlRM3I2Nllwdzg0b2NyQ2NhckUwRW9RNmtPd0dFOWl1bnVMZGRZcDh3b1lVZUYK",
+      "endpoints": ["https://github.com/halithuy184/NameToMedia/releases/latest/download/latest.json"],
+      "windows": { "installMode": "passive" }
+    }
+  }
+}
