@@ -43,6 +43,16 @@ async fn new_folder(root: &Path, name: &str) -> std::io::Result<PathBuf> {
     Err(std::io::Error::other("Çok fazla aynı adlı klasör var"))
 }
 
+/// Kişinin resimleri doğrudan "Resimler" içinde, diğerleri alt klasörlerde durur.
+fn group_folder(group: &str) -> &'static str {
+    match group {
+        "logo" => "Logolar/",
+        "company" => "Şirketler ve kurumlar/",
+        "related" => "İlgili resimler/",
+        _ => "",
+    }
+}
+
 /// Dosya türünü adresten değil, içeriğin ilk baytlarından belirler.
 fn image_extension(head: &[u8]) -> Option<&'static str> {
     match head {
@@ -50,7 +60,12 @@ fn image_extension(head: &[u8]) -> Option<&'static str> {
         [0x89, b'P', b'N', b'G', ..] => Some("png"),
         [b'G', b'I', b'F', b'8', ..] => Some("gif"),
         [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("webp"),
-        _ => None,
+        _ => {
+            let text = String::from_utf8_lossy(head);
+            let text = text.trim_start_matches('\u{feff}').trim_start();
+            let xml = text.starts_with("<?xml") || text.starts_with("<!--") || text.starts_with("<!DOCTYPE svg");
+            (text.starts_with("<svg") || (xml && text.contains("<svg"))).then_some("svg")
+        }
     }
 }
 
@@ -111,8 +126,8 @@ async fn fetch_image(
         if size > MAX_BYTES {
             return Err("Dosya çok büyük.".into());
         }
-        if head.len() < 12 {
-            head.extend(chunk.iter().take(12 - head.len()));
+        if head.len() < 4096 {
+            head.extend(chunk.iter().take(4096 - head.len()));
         }
         file.write_all(&chunk).await.map_err(|e| e.to_string())?;
     }
@@ -136,7 +151,11 @@ pub async fn run(
 
     if plan.categories.images && !chosen.is_empty() {
         let dir = folder.join("Resimler");
-        tokio::fs::create_dir(&dir).await.map_err(disk)?;
+        for group in ["person", "logo", "company", "related"] {
+            if chosen.iter().any(|i| i.group == group) {
+                tokio::fs::create_dir_all(dir.join(group_folder(group))).await.map_err(disk)?;
+            }
+        }
         let done = AtomicUsize::new(0);
         progress(0, chosen.len());
         let stem = safe_file_name(&results.name);
@@ -148,7 +167,12 @@ pub async fn run(
                 if cancel.load(Ordering::Relaxed) {
                     return (n, None);
                 }
-                let base = format!("{stem} {:03}", n + 1);
+                let name = match (img.group, img.about.is_empty()) {
+                    ("logo", false) => format!("{} logo", safe_file_name(&img.about)),
+                    (_, false) => safe_file_name(&img.about),
+                    _ => stem.clone(),
+                };
+                let base = format!("{}{name} {:03}", group_folder(img.group), n + 1);
                 let part = dir.join(format!("{base}.part"));
                 // Asıl dosya alınamadıysa hazır büyük boyla, o da olmazsa önizlemeyle yetinilir.
                 let mut urls = vec![&img.large, &img.thumb];
@@ -351,6 +375,8 @@ mod tests {
         assert_eq!(image_extension(b"\xFF\xD8\xFF\xE0aaaaaaaa"), Some("jpg"));
         assert_eq!(image_extension(b"RIFF1234WEBP"), Some("webp"));
         assert_eq!(image_extension(b"<!doctype ht"), None);
+        assert_eq!(image_extension(b"<?xml version=\"1.0\"?>\n<svg xmlns"), Some("svg"));
+        assert_eq!(image_extension(b"<?xml version=\"1.0\"?><error/>"), None);
     }
 
     fn sample() -> Results {
@@ -395,10 +421,13 @@ mod tests {
     async fn live_download() {
         use crate::sources;
         let http = net::client();
-        let id = Some("Q15118973".to_string());
-        let sub = sources::subject(&http, "Aziz Sancar", id).await.unwrap();
-        let images = sources::images(&http, &sub, 50).await.unwrap();
-        let results = Results { name: "Aziz Sancar".into(), images: images.clone(), ..Default::default() };
+        let id = Some("Q4725272".to_string());
+        let sub = sources::subject(&http, "Ali Koç", id).await.unwrap();
+        let near = sources::connections(&http, &sub).await.unwrap();
+        let own = sources::images(&http, &sub, 200).await.unwrap();
+        let firms = sources::company_images(&http, &near, 200).await;
+        let images = sources::merge_images(own, firms, 200);
+        let results = Results { name: "Ali Koç".into(), images: images.clone(), ..Default::default() };
         let root = std::env::temp_dir().join(format!("ntm-live-{}", std::process::id()));
         let plan = Plan {
             root: root.clone(),
@@ -409,8 +438,12 @@ mod tests {
         let t = std::time::Instant::now();
         let out = run(&http, &results, &images, &plan, &AtomicBool::new(false), |_, _| {}).await.unwrap();
         println!("{} indi, {} inmedi, {:?}", out.saved, out.failed, t.elapsed());
+        for sub in ["", "Logolar", "Şirketler ve kurumlar"] {
+            let files: Vec<_> = std::fs::read_dir(out.folder.join("Resimler").join(sub)).unwrap().flatten().collect();
+            println!("{sub}: {} öğe, ör. {:?}", files.len(), files[0].file_name());
+        }
         let _ = std::fs::remove_dir_all(root);
-        assert!(out.saved >= 5);
+        assert!(out.saved >= 100);
         assert_eq!(out.failed, 0);
     }
 }

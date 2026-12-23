@@ -10,6 +10,7 @@ const CATEGORIES = [
   ["news", "Haberler", "Bu isimle ilgili haber bulunamadı."],
   ["links", "Bağlantılar", "Bu isim için resmî bağlantı bulunamadı."],
 ];
+const GROUPS = [["all", "Tümü"], ["person", "Kendisi"], ["logo", "Logolar"], ["company", "Şirketler ve kurumlar"], ["related", "İlgili"]];
 
 let settings;
 let token = 0;          // yalnızca son aramanın sonuçları ekrana yazılır
@@ -19,6 +20,8 @@ let excluded = new Set();
 let searching = false;
 let downloading = false;
 let lastFolder = null;
+let tab = "images";
+let group = "all";
 
 /** Güvenli öğe üretici: metinler her zaman metin olarak yazılır. */
 function el(tag, props = {}, ...children) {
@@ -40,7 +43,8 @@ function applySettings() {
   $("bibliography").checked = settings.bibliography;
   document.querySelector(`[name=theme][value="${settings.theme}"]`).checked = true;
   $("folder").textContent = settings.folder;
-  $("limit").value = [25, 50, 100, 200].find((n) => n >= settings.imageLimit);
+  document.querySelector("[data-cat=companyImages]").disabled = !settings.categories.images;
+  $("limit").value = [200, 400, 600, 800, 1000].find((n) => n >= settings.imageLimit);
   $("size").value = settings.originalSize ? "original" : "large";
 }
 
@@ -64,8 +68,10 @@ async function startSearch(name, person) {
   excluded = new Set();
   lastFolder = null;
   asked = CATEGORIES.map((c) => c[0]).filter((c) => settings.categories[c]);
-  document.body.classList.remove("start");
+  tab = asked[0];
+  group = "all";
   render();
+  $("panel").scrollTop = 0;
   try {
     await invoke("search", { name, id: person?.id ?? null, token: mine });
   } catch (e) {
@@ -78,7 +84,6 @@ async function startSearch(name, person) {
 
 function showPeople(people, name) {
   const box = $("who");
-  box.hidden = people.length === 0;
   const choose = (person, button) => {
     if (downloading) return;
     box.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", b === button));
@@ -90,7 +95,7 @@ function showPeople(people, name) {
     b.onclick = () => choose(p, b);
     return b;
   }));
-  if (people.length > 1) box.prepend(el("span", { className: "muted" }, "Kimi arıyorsun?"));
+  box.hidden = people.length < 2;
 }
 
 $("search-form").onsubmit = async (e) => {
@@ -99,7 +104,7 @@ $("search-form").onsubmit = async (e) => {
   const name = $("name").value.trim();
   formError();
   if (!name) { formError("Önce bir isim yaz."); return $("name").focus(); }
-  if (!Object.values(settings.categories).some(Boolean)) return formError("En az bir bilgi türü işaretle.");
+  if (!CATEGORIES.some(([k]) => settings.categories[k])) return formError("En az bir bilgi türü işaretle.");
   $("search-btn").disabled = true;
   $("search-btn").textContent = "Aranıyor";
   try {
@@ -116,19 +121,25 @@ $("search-form").onsubmit = async (e) => {
 
 // ---------------------------------------------------------------- Sonuçlar
 
+const shown = () => (parts.images?.items ?? []).filter((i) => group === "all" || i.group === group);
+
+/** Numaralı film karesi. Tıklanan kare listeden çizilir. */
+function frame(i, number) {
+  const box = el("input", { type: "checkbox", checked: !excluded.has(i.id) });
+  box.setAttribute("aria-label", `${number}. ${i.about ? `${i.about}, ` : ""}${i.title}`);
+  box.onchange = () => { box.checked ? excluded.delete(i.id) : excluded.add(i.id); renderBar(); };
+  const caption = settings.bibliography
+    ? dots(i.author || "Yapanı bilinmiyor", i.license, i.provider)
+    : i.about || i.title;
+  return el("label", { className: `pic ${i.group}`, title: i.title }, box,
+    el("span", { className: "shot" }, el("img", { src: i.thumb, alt: "", loading: "lazy", decoding: "async" })),
+    el("span", { className: "cap" }, el("b", {}, String(number)), el("span", {}, caption)));
+}
+
 const views = {
   images(items) {
-    const grid = el("div", { className: "grid" });
-    for (const i of items) {
-      const box = el("input", { type: "checkbox", checked: !excluded.has(i.id) });
-      box.setAttribute("aria-label", i.title);
-      box.onchange = () => { box.checked ? excluded.delete(i.id) : excluded.add(i.id); renderBar(); };
-      const img = el("img", { src: i.thumb, alt: i.title, loading: "lazy", title: i.title });
-      const card = el("label", { className: "pic" }, img, box);
-      if (settings.bibliography) card.append(el("span", { className: "meta" }, dots(i.author || "Yapanı bilinmiyor", i.license, i.provider)));
-      grid.append(card);
-    }
-    return grid;
+    const number = new Map(items.map((i, n) => [i.id, n + 1]));
+    return el("div", { className: `sheet${settings.bibliography ? " cited" : ""}` }, ...shown().map((i) => frame(i, number.get(i.id))));
   },
   news: (items) => el("ul", { className: "list" }, ...items.map((n) =>
     el("li", {}, link(n.url, n.title), el("div", { className: "meta" }, dots(n.outlet, n.date))))),
@@ -147,40 +158,79 @@ const views = {
 
 const isEmpty = (items) => !items || items.length === 0;
 
-function section([key, title, none]) {
-  const part = parts[key];
-  const head = el("div", { className: "head" }, el("h2", {}, title));
-  const box = el("section", {}, head);
-  if (!part) {
-    box.append(el("p", { className: "muted wait" }, key === "news" ? "Haberler taranıyor, bir dakika sürebilir." : "Aranıyor"));
-    return box;
-  }
-  if (isEmpty(part.items)) {
-    box.append(el("p", { className: "muted" }, part.note || none));
-    return box;
-  }
-  if (Array.isArray(part.items)) head.append(el("span", { className: "muted" }, String(part.items.length)));
-  if (key === "images") {
-    const all = (on) => () => {
-      excluded = new Set(on ? [] : part.items.map((i) => i.id));
-      box.querySelectorAll(".pic input").forEach((c) => (c.checked = on));
-      renderBar();
+function welcome() {
+  const blanks = Array.from({ length: 40 }, (_, n) =>
+    el("div", { className: "pic" }, el("span", { className: "shot" }), el("span", { className: "cap" }, el("b", {}, String(n + 1)))));
+  blanks.forEach((b) => b.setAttribute("aria-hidden", "true"));
+  return el("div", { className: "sheet blank" }, ...blanks, el("div", { className: "hello" },
+    el("h2", {}, "Bir isim yaz, kareler dolsun"),
+    el("p", {}, "Kişinin fotoğrafları, bağlı olduğu şirketlerin logoları ve binaları burada sıralanır. İstemediğin kareye tıkla, üstü çizilsin.")));
+}
+
+function renderTabs() {
+  const box = $("tabs");
+  box.hidden = asked.length === 0;
+  const focused = box.contains(document.activeElement);
+  const list = CATEGORIES.filter(([k]) => asked.includes(k));
+  box.replaceChildren(...list.map(([key, title], n) => {
+    const items = parts[key]?.items;
+    const count = !parts[key] || parts[key].partial ? "…" : Array.isArray(items) && items.length ? String(items.length) : "";
+    const b = el("button", { type: "button", tabIndex: key === tab ? 0 : -1 }, title, count ? el("small", {}, count) : "");
+    b.setAttribute("role", "tab");
+    b.setAttribute("aria-selected", key === tab);
+    const open = (k) => { tab = k; render(); $("panel").scrollTop = 0; };
+    b.onclick = () => open(key);
+    b.onkeydown = (e) => {
+      const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (step) open(list[(n + step + list.length) % list.length][0]);
     };
-    head.append(
-      el("button", { type: "button", className: "link", onclick: all(true) }, "Tümünü seç"),
-      el("button", { type: "button", className: "link", onclick: all(false) }, "Seçimi kaldır"));
+    return b;
+  }));
+  if (focused) box.querySelector("[aria-selected=true]")?.focus();
+}
+
+function renderFilters() {
+  const items = parts.images?.items;
+  const box = $("filters");
+  box.hidden = tab !== "images" || isEmpty(items);
+  if (box.hidden) return;
+  const count = (g) => (g === "all" ? items : items.filter((i) => i.group === g)).length;
+  const mark = (on) => () => {
+    shown().forEach((i) => (on ? excluded.delete(i.id) : excluded.add(i.id)));
+    $("panel").querySelectorAll(".pic input").forEach((c) => (c.checked = on));
+    renderBar();
+  };
+  box.replaceChildren(
+    ...GROUPS.filter(([g]) => count(g)).map(([g, title]) => {
+      const b = el("button", { type: "button", className: "quiet" }, `${title} ${count(g)}`);
+      b.setAttribute("aria-pressed", g === group);
+      b.onclick = () => { group = g; render(); $("panel").scrollTop = 0; };
+      return b;
+    }),
+    el("button", { type: "button", className: "link", onclick: mark(true) }, "Hepsini seç"),
+    el("button", { type: "button", className: "link", onclick: mark(false) }, "Hepsini çiz"));
+}
+
+function renderPanel() {
+  const panel = $("panel");
+  if (!asked.length) return panel.replaceChildren(welcome());
+  const [key, , none] = CATEGORIES.find((c) => c[0] === tab);
+  const part = parts[key];
+  if (!part) {
+    const text = key === "news" ? "Haberler taranıyor, bir dakika sürebilir." : "Aranıyor";
+    return panel.replaceChildren(el("p", { className: "note wait" }, text));
   }
-  box.append(views[key](part.items));
-  if (part.note) box.append(el("p", { className: "note" }, part.note));
-  return box;
+  const more = part.partial ? el("p", { className: "note wait" }, "Bağlı şirketlerin logoları ve binaları aranıyor") : "";
+  if (isEmpty(part.items)) return panel.replaceChildren(more || el("p", { className: "note" }, part.note || none));
+  const top = panel.scrollTop;
+  panel.replaceChildren(...[more, views[key](part.items), part.note ? el("p", { className: "note" }, part.note) : ""].filter(Boolean));
+  panel.scrollTop = top;
 }
 
 function render() {
-  $("results").replaceChildren(...CATEGORIES.filter((c) => asked.includes(c[0])).map((c) => {
-    const s = section(c);
-    s.id = `s-${c[0]}`;
-    return s;
-  }));
+  renderTabs();
+  renderFilters();
+  renderPanel();
   renderBar();
 }
 
@@ -192,11 +242,12 @@ const chosenImages = () => (wanted("images") ? parts.images.items.filter((i) => 
 function status(text) { $("bar-status").textContent = String(text); }
 
 function renderBar(message) {
-  $("bar").hidden = asked.length === 0;
   const images = chosenImages().length;
   const others = CATEGORIES.filter(([k]) => k !== "images" && wanted(k)).map(([, title]) => title.toLocaleLowerCase("tr"));
   const list = [images ? `${images} resim` : "", ...others].filter(Boolean);
-  $("download").disabled = downloading || searching || list.length === 0;
+  // Yavaş haber servisi beklenmeden, resimler tamamlanınca indirilebilir.
+  const pending = asked.filter((k) => settings.categories[k] && (!parts[k] || parts[k].partial));
+  $("download").disabled = downloading || list.length === 0 || (searching && pending.some((k) => k !== "news"));
   $("download").hidden = downloading;
   $("cancel").hidden = !downloading;
   $("bar-progress").hidden = !downloading;
@@ -204,7 +255,9 @@ function renderBar(message) {
   $("search-btn").disabled = downloading;
   if (message) return status(message);
   if (downloading) return;
-  if (list.length) status(`${searching ? "Şu ana kadar" : "İndirilecek"}: ${list.join(", ")}`);
+  if (!asked.length) return status("Arama yapınca seçtiklerin buradan tek tuşla iner.");
+  const waiting = searching && pending.includes("news") ? " Haberler hâlâ taranıyor." : "";
+  if (list.length) status(`${searching && $("download").disabled ? "Şu ana kadar" : "İndirilecek"}: ${list.join(", ")}.${waiting}`);
   else status(searching ? "Aranıyor" : "İndirilecek bir şey seçili değil.");
 }
 
@@ -274,17 +327,16 @@ $("bibliography").onchange = () => {
 };
 
 (async () => {
-  document.body.classList.add("start");
   settings = await invoke("get_settings");
   applySettings();
+  render();
   await listen("search-part", ({ payload }) => {
     if (payload.search !== token) return;
     parts[payload.category] = payload;
-    const spec = CATEGORIES.find((c) => c[0] === payload.category);
-    const fresh = section(spec);
-    fresh.id = `s-${payload.category}`;
-    $(fresh.id)?.replaceWith(fresh);
-    renderBar();
+    renderTabs();
+    if (payload.category === "images") renderFilters();
+    if (payload.category === tab) renderPanel();
+    if (!downloading) renderBar();
   });
   await listen("download-progress", ({ payload: [done, total] }) => {
     if (!downloading) return;

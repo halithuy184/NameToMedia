@@ -1,3 +1,5 @@
+<img src="src/assets/logo.svg" alt="" width="96">
+
 # NameToMedia
 
 Bir isim yazın; program o kişi veya kurum hakkında resim, haber, şirket bilgisi, biyografi ve bağlantıları toplasın, tek düğmeyle bilgisayarınıza indirsin. Windows, Linux ve macOS'ta çalışır.
@@ -19,6 +21,9 @@ Program her açılışta yeni sürüm olup olmadığına bakar.
 ## Kaynaklar
 
 - **Resimler:** Wikimedia Commons ve Openverse (yalnızca serbest lisanslı içerik)
+- **Bağlı kurumlar:** Kişinin yönettiği, sahibi olduğu veya çalıştığı kurumlar, çatı şirketleri ve onların altındaki şirketler Wikidata üzerinden bulunur; logoları ve binaları Wikimedia Commons'tan alınır
+- **Adet:** Arama başına en çok 200 ile 1000 arasında resim (ayarlardan seçilir). Az bilinen isimlerde serbest lisanslı bu kadar resim bulunmayabilir
+- **Marka hakkı:** Logoların telifi serbest olsa bile marka hakları sahiplerine aittir
 - **Haberler:** GDELT (son üç ay) ve Wikipedia maddelerinde kaynak gösterilen haberler
 - **Şirketler, biyografi, bağlantılar:** Wikidata ve Wikipedia
 

@@ -24,7 +24,7 @@ jobs:
           - platform: ubuntu-22.04
             args: ""
             targets: ""
-          - platform: macos-latest
+          - platform: macos-15-intel # arm64 makineleri yoğunlukta 15 dakikada sıra vermeyebiliyor
             args: "--target universal-apple-darwin"
             targets: "aarch64-apple-darwin,x86_64-apple-darwin"
     runs-on: ${{ matrix.platform }}

@@ -40,6 +40,27 @@ pub fn explain(e: reqwest::Error) -> String {
     }
 }
 
+/// Wikimedia dakikada 200 istek kabul eder; geniş aramalarda bu sınırın altında kalınır.
+async fn wikimedia_budget() {
+    use std::{collections::VecDeque, sync::Mutex, time::Instant};
+    static SENT: Mutex<VecDeque<Instant>> = Mutex::new(VecDeque::new());
+    const MINUTE: Duration = Duration::from_secs(60);
+    loop {
+        let wait = {
+            let mut sent = SENT.lock().unwrap();
+            while sent.front().is_some_and(|t| t.elapsed() >= MINUTE) {
+                sent.pop_front();
+            }
+            if sent.len() < 170 {
+                sent.push_back(Instant::now());
+                return;
+            }
+            MINUTE.saturating_sub(sent[0].elapsed())
+        };
+        tokio::time::sleep(wait + Duration::from_millis(20)).await;
+    }
+}
+
 pub async fn get_json(
     http: &reqwest::Client,
     url: &str,
@@ -52,6 +73,9 @@ pub async fn get_json(
         false => WIKIMEDIA.acquire().await.ok(),
     };
     for attempt in 0..3 {
+        if _turn.is_some() {
+            wikimedia_budget().await;
+        }
         let resp = http
             .get(url)
             .query(query)

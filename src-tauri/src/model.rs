@@ -10,6 +10,10 @@ pub struct Candidate {
 #[derive(Clone, Debug, Serialize)]
 pub struct Image {
     pub id: String,
+    /// "person", "logo", "company" veya "related"
+    pub group: &'static str,
+    /// Resmin ait olduğu kurum; kişinin kendi resimlerinde boştur.
+    pub about: String,
     pub title: String,
     pub thumb: String,
     #[serde(skip)]
@@ -67,9 +71,11 @@ pub struct Link {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Categories {
     pub images: bool,
+    /// Bağlı kurumların logoları ve binaları
+    pub company_images: bool,
     pub news: bool,
     pub companies: bool,
     pub bio: bool,
@@ -78,7 +84,7 @@ pub struct Categories {
 
 impl Default for Categories {
     fn default() -> Self {
-        Self { images: true, news: true, companies: true, bio: true, links: true }
+        Self { images: true, company_images: true, news: true, companies: true, bio: true, links: true }
     }
 }
 

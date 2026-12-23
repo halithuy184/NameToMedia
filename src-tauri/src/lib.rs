@@ -30,7 +30,7 @@ impl Default for Settings {
         Self {
             theme: "system".into(),
             folder: String::new(),
-            image_limit: 50,
+            image_limit: 200,
             original_size: false,
             bibliography: false,
             categories: Categories::default(),
@@ -62,7 +62,7 @@ fn load_settings(app: &AppHandle) -> Settings {
         let base = app.path().download_dir().or_else(|_| app.path().home_dir());
         s.folder = base.unwrap_or_default().join("NameToMedia").to_string_lossy().into();
     }
-    s.image_limit = s.image_limit.clamp(10, 200);
+    s.image_limit = s.image_limit.clamp(200, 1000);
     s
 }
 
@@ -86,7 +86,7 @@ fn save_settings(
     state: State<App>,
     mut settings: Settings,
 ) -> Result<(), String> {
-    settings.image_limit = settings.image_limit.clamp(10, 200);
+    settings.image_limit = settings.image_limit.clamp(200, 1000);
     let mut current = state.settings.lock().unwrap();
     if settings.theme != current.theme {
         apply_theme(&window, &settings.theme);
@@ -121,6 +121,8 @@ struct Part<T: Clone + Serialize> {
     category: &'static str,
     items: T,
     note: Option<String>,
+    /// Aynı kategorinin devamı gelecek
+    partial: bool,
 }
 
 /// Her kategori hazır oldukça "search-part" olayıyla ekrana gönderilir.
@@ -162,20 +164,55 @@ async fn search(
         ok
     };
     macro_rules! publish {
-        ($cat:literal, $field:ident, $result:expr) => {{
+        ($cat:literal, $field:ident, $result:expr) => {
+            publish!($cat, $field, $result, false)
+        };
+        ($cat:literal, $field:ident, $result:expr, $partial:expr) => {{
             let (items, note) = match $result {
                 Ok((items, note)) => (items, note),
                 Err(e) => (Default::default(), Some(e)),
             };
             if store(&mut |r| r.$field = items.clone()) {
-                let _ = app.emit("search-part", Part { search: token, category: $cat, items, note });
+                let _ = app.emit("search-part", Part { search: token, category: $cat, items, note, partial: $partial });
             }
         }};
     }
-    let images = async {
-        if cats.images {
-            publish!("images", images, sources::images(http, &subject, limit).await.map(|i| (i, None)));
+    let (near_tx, near_rx) = tokio::sync::watch::channel(None);
+    let connections = async {
+        if cats.companies || (cats.images && cats.company_images) {
+            let _ = near_tx.send(Some(sources::connections(http, &subject).await));
         }
+    };
+    let near = || {
+        let mut rx = near_rx.clone();
+        async move {
+            let found = rx.wait_for(|n| n.is_some()).await;
+            found.ok().and_then(|n| n.clone()).unwrap_or_else(|| Ok(vec![]))
+        }
+    };
+    let images = async {
+        if !cats.images {
+            return;
+        }
+        let own = sources::images(http, &subject, limit).await;
+        if !cats.company_images {
+            publish!("images", images, own.map(|i| (sources::merge_images(i, vec![], limit), None)));
+            return;
+        }
+        // Kişinin resimleri hemen gösterilir, kurumlarınki arkadan eklenir.
+        if let Ok(own) = &own {
+            let first = sources::merge_images(own.clone(), vec![], limit);
+            publish!("images", images, Ok::<_, String>((first, None)), true);
+        }
+        let mut links = near().await.unwrap_or_default();
+        let own_company = Some(sources::itself(&subject)).filter(|c| !c.institution);
+        links.splice(0..0, own_company);
+        let firms = sources::company_images(http, &links, limit).await;
+        let all = match own {
+            Err(e) if firms.is_empty() => Err(e),
+            own => Ok((sources::merge_images(own.unwrap_or_default(), firms, limit), None)),
+        };
+        publish!("images", images, all);
     };
     let news = async {
         if cats.news {
@@ -184,7 +221,11 @@ async fn search(
     };
     let companies = async {
         if cats.companies {
-            publish!("companies", companies, sources::companies(http, &subject).await.map(|c| (c, None)));
+            let list = match near().await {
+                Ok(links) => sources::companies(http, &subject, &links).await,
+                Err(e) => Err(e),
+            };
+            publish!("companies", companies, list.map(|c| (c, None)));
         }
     };
     let bio = async {
@@ -197,7 +238,7 @@ async fn search(
             publish!("links", links, Ok::<_, String>((sources::links(&subject), None)));
         }
     };
-    tokio::join!(images, news, companies, bio, links);
+    tokio::join!(connections, images, news, companies, bio, links);
     Ok(current())
 }
 

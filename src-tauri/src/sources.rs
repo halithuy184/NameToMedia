@@ -54,6 +54,19 @@ fn ids(entity: &Value, prop: &str) -> Vec<String> {
         .collect()
 }
 
+/// Sona ermiş ilişkileri (eski sahip, eski bağlı şirket) dışarıda bırakır.
+fn current_ids(entity: &Value, prop: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    entity["claims"][prop]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["rank"] != "deprecated" && c["qualifiers"]["P582"].is_null())
+        .filter_map(|c| c["mainsnak"]["datavalue"]["value"]["id"].as_str().map(String::from))
+        .filter(|id| seen.insert(id.clone()))
+        .collect()
+}
+
 fn text_value(entity: &Value, prop: &str) -> Option<String> {
     values(entity, prop).first().and_then(|v| v.as_str()).map(String::from)
 }
@@ -174,6 +187,9 @@ pub async fn candidates(http: &Http, name: &str) -> Res<Vec<Candidate>> {
     if ranked.iter().any(|r| r.0 .1 < 2) {
         ranked.retain(|r| r.0 .1 < 2);
     }
+    if ranked.iter().any(|r| !r.0 .0) {
+        ranked.retain(|r| !r.0 .0);
+    }
     Ok(ranked.into_iter().take(6).map(|r| r.1).collect())
 }
 
@@ -215,11 +231,14 @@ fn commons_large(thumb: &str, original: &str, width: u64) -> String {
 
 fn commons_image(page: &Value) -> Option<(Image, String)> {
     let info = &page["imageinfo"][0];
-    if !matches!(info["mime"].as_str()?, "image/jpeg" | "image/png" | "image/webp") {
+    let mime = info["mime"].as_str()?;
+    if !matches!(mime, "image/jpeg" | "image/png" | "image/webp" | "image/svg+xml") {
         return None;
     }
+    let vector = mime == "image/svg+xml";
     let (width, height) = (info["width"].as_u64()?, info["height"].as_u64()?);
-    if width.min(height) < 200 {
+    // Çizim dosyaları her boyda net olduğu için boyut şartı yalnızca fotoğraflara uygulanır.
+    if !vector && width.min(height) < 200 {
         return None;
     }
     let meta = |k: &str| strip_html(info["extmetadata"][k]["value"].as_str().unwrap_or_default());
@@ -231,7 +250,9 @@ fn commons_image(page: &Value) -> Option<(Image, String)> {
     Some((
         Image {
             id: format!("c{}", page["pageid"].as_u64()?),
-            large: commons_large(&thumb, &original, width),
+            large: commons_large(&thumb, &original, if vector { 1300 } else { width }),
+            group: "person",
+            about: String::new(),
             title,
             thumb,
             original,
@@ -289,7 +310,7 @@ fn is_portrait_subcategory(root: &str, sub: &str) -> bool {
         || sub == format!("Portrait photographs of {person}")
 }
 
-async fn subcategories(http: &Http, root: &str, parent: &str) -> Res<Vec<String>> {
+async fn subcategories(http: &Http, root: Option<&str>, parent: &str) -> Res<Vec<String>> {
     let data = get_json(
         http,
         COMMONS,
@@ -299,7 +320,7 @@ async fn subcategories(http: &Http, root: &str, parent: &str) -> Res<Vec<String>
             ("list", "categorymembers"),
             ("cmtitle", &format!("Category:{parent}")),
             ("cmtype", "subcat"),
-            ("cmlimit", "200"),
+            ("cmlimit", "500"),
         ],
     )
     .await?;
@@ -309,7 +330,7 @@ async fn subcategories(http: &Http, root: &str, parent: &str) -> Res<Vec<String>
         .flatten()
         .filter_map(|c| c["title"].as_str())
         .map(|t| t.trim_start_matches("Category:").to_string())
-        .filter(|t| is_portrait_subcategory(root, t))
+        .filter(|t| root.is_none_or(|root| is_portrait_subcategory(root, t)))
         .collect())
 }
 
@@ -329,11 +350,11 @@ async fn category_images(http: &Http, category: &str, limit: usize) -> Res<Vec<(
         let left = limit.saturating_sub(out.len());
         out.extend(commons_pages(http, &images, left).await?);
         visited += 1;
-        if out.len() >= limit || visited >= 10 {
+        if out.len() >= limit || visited >= 40 {
             break;
         }
-        if depth < 2 {
-            for sub in subcategories(http, category, &cat).await? {
+        if depth < 3 {
+            for sub in subcategories(http, Some(category), &cat).await? {
                 if seen.insert(sub.clone()) {
                     queue.push_back((sub, depth + 1));
                 }
@@ -353,10 +374,10 @@ async fn commons_search(http: &Http, query: &str, limit: usize) -> Res<Vec<(Imag
     commons_pages(http, &q, limit).await
 }
 
-async fn openverse(http: &Http, subject: &Subject, limit: usize) -> Res<Vec<Image>> {
+async fn openverse(http: &Http, names: &[String], pages: usize) -> Res<Vec<Image>> {
     let mut out = vec![];
-    let q = format!("\"{}\"", subject.names[0].replace('"', " "));
-    for page in 1..=limit.div_ceil(20).min(3) {
+    let q = format!("\"{}\"", names[0].replace('"', " "));
+    for page in 1..=pages {
         let data = get_json(
             http,
             "https://api.openverse.org/v1/images/",
@@ -373,11 +394,11 @@ async fn openverse(http: &Http, subject: &Subject, limit: usize) -> Res<Vec<Imag
             let tags: Vec<&str> =
                 r["tags"].as_array().into_iter().flatten().filter_map(|t| t["name"].as_str()).collect();
             let tagged = tags.iter().any(|t| {
-                mentions(t, &subject.names)
+                mentions(t, names)
                     // Flickr etiketleri boşluksuz olabilir: "azizsancar"
-                    || subject.names.iter().any(|n| fold(n).replace(' ', "") == fold(t))
+                    || names.iter().any(|n| fold(n).replace(' ', "") == fold(t))
             });
-            if !(mentions(&title, &subject.names) || tagged) || is_namesake_thing(&title, &subject.names) {
+            if !(mentions(&title, names) || tagged) || is_namesake_thing(&title, names) {
                 continue;
             }
             let url = s(&r["url"]);
@@ -393,6 +414,8 @@ async fn openverse(http: &Http, subject: &Subject, limit: usize) -> Res<Vec<Imag
             };
             out.push(Image {
                 id: format!("o{}", s(&r["id"])),
+                group: "person",
+                about: String::new(),
                 title,
                 thumb: s(&r["thumbnail"]),
                 large: url.clone(),
@@ -413,22 +436,25 @@ async fn openverse(http: &Http, subject: &Subject, limit: usize) -> Res<Vec<Imag
     Ok(out)
 }
 
+/// Kişinin (veya aranan kurumun) kendi resimleri ve onunla dolaylı ilgili olanlar.
 pub async fn images(http: &Http, subject: &Subject, limit: usize) -> Res<Vec<Image>> {
-    let portrait = text_value(&subject.entity, "P18");
+    let portraits = file_titles(&subject.entity, "P18").join("|");
     let category = text_value(&subject.entity, "P373");
-    let phrase = subject
-        .names
-        .iter()
-        .map(|n| format!("\"{}\"", n.replace('"', " ")))
-        .collect::<Vec<_>>()
-        .join(" OR ");
-    let text_query = format!("filetype:bitmap {phrase}");
-    let depicts_query = subject.id.as_ref().map(|id| format!("filetype:bitmap haswbstatement:P180={id}"));
+    let phrases = |prefix: &str| {
+        let quoted: Vec<String> =
+            subject.names.iter().map(|n| format!("{prefix}\"{}\"", n.replace('"', " "))).collect();
+        quoted.join(" OR ")
+    };
+    // Commons'ta tam metin araması sık sık "çok yoğun" hatası verir, başlık araması vermez.
+    // Bu yüzden başlık araması esastır; tam metin araması bulabildiğini ekler.
+    let title_query = phrases("intitle:");
+    let text_query = phrases("");
+    let depicts_query = subject.id.as_ref().map(|id| format!("haswbstatement:P180={id}"));
 
     let main = async {
-        match &portrait {
-            Some(f) => commons_pages(http, &[("titles", &format!("File:{f}"))], 1).await,
-            None => Ok(vec![]),
+        match portraits.is_empty() {
+            false => commons_pages(http, &[("titles", &portraits)], 1).await,
+            true => Ok(vec![]),
         }
     };
     let cat = async {
@@ -443,10 +469,12 @@ pub async fn images(http: &Http, subject: &Subject, limit: usize) -> Res<Vec<Ima
             Some(q) => commons_search(http, q, limit).await,
             None => Ok(vec![]),
         };
-        (depicts, commons_search(http, &text_query, limit).await)
+        let titled = commons_search(http, &title_query, limit).await;
+        let text = commons_search(http, &text_query, limit).await.unwrap_or_default();
+        (depicts, titled.map(|t| [t, text].concat()))
     };
     let (main, cat, (depicts, text), open) =
-        tokio::join!(main, cat, searches, openverse(http, subject, limit));
+        tokio::join!(main, cat, searches, openverse(http, &subject.names, 5));
     let mut failures = vec![];
     let mut take = |r: Res<Vec<(Image, String)>>| {
         r.unwrap_or_else(|e| {
@@ -455,37 +483,185 @@ pub async fn images(http: &Http, subject: &Subject, limit: usize) -> Res<Vec<Ima
         })
     };
     // Kişiye elle bağlanmış dosyalara güvenilir; serbest metin aramasında isim şartı aranır.
-    // Kategoride olup başlığı da açıklaması da kişiyi anmayanlar (ör. aynı törendeki
-    // başka biri) sona atılır; yeterince isabetli resim varsa hiç gösterilmez.
-    let main = take(main);
     let about = |text: &str| mentions(text, &subject.names);
-    let (named, mut unnamed): (Vec<_>, Vec<_>) = [take(cat), take(depicts)]
-        .concat()
-        .into_iter()
-        .partition(|(_, ctx)| about(ctx));
-    if named.len() >= 10 {
-        unnamed.clear();
-    }
-    let trusted = main.into_iter().chain(named);
+    let main = take(main);
+    let (named, unnamed): (Vec<_>, Vec<_>) =
+        [take(cat), take(depicts)].concat().into_iter().partition(|(_, ctx)| about(ctx));
     let searched: Vec<_> = take(text).into_iter().filter(|(_, ctx)| about(ctx)).collect();
     let open = open.unwrap_or_else(|e| {
         failures.push(e);
         vec![]
     });
-    let mut seen = HashSet::new();
-    let mut all: Vec<Image> = trusted
+    // Adını taşıyan yerler ve onu anmayan dosyalar "ilgili" sayılır, sona konur.
+    let namesake = |i: &Image| is_namesake_thing(&i.title, &subject.names);
+    let (own, places): (Vec<Image>, Vec<Image>) = main
+        .into_iter()
+        .chain(named)
         .chain(searched)
-        .chain(unnamed)
         .map(|(i, _)| i)
-        .filter(|i| !is_namesake_thing(&i.title, &subject.names))
         .chain(open)
-        .filter(|i| seen.insert(i.original.clone()))
+        .partition(|i| !namesake(i));
+    let related = places.into_iter().chain(unnamed.into_iter().map(|(i, _)| i)).map(|mut i| {
+        i.group = "related";
+        i
+    });
+    let mut seen = HashSet::new();
+    let all: Vec<Image> = own
+        .into_iter()
+        .chain(related)
+        .filter(|i| !i.original.ends_with(".svg") && seen.insert(i.original.clone()))
         .collect();
-    all.truncate(limit);
     match (all.is_empty(), failures.into_iter().next()) {
         (true, Some(e)) => Err(e),
         _ => Ok(all),
     }
+}
+
+/// Commons dosya adlarını API'nin döndürdüğü biçime getirir.
+fn file_titles(entity: &Value, prop: &str) -> Vec<String> {
+    values(entity, prop)
+        .iter()
+        .filter_map(|v| v.as_str())
+        .map(|f| {
+            let f = f.replace('_', " ");
+            let mut c = f.chars();
+            let first = c.next().map(|x| x.to_uppercase().collect::<String>()).unwrap_or_default();
+            format!("File:{first}{}", c.as_str())
+        })
+        .collect()
+}
+
+async fn company_category(http: &Http, category: &str, cap: usize) -> Vec<Image> {
+    let mut out = vec![];
+    let mut queue = vec![category.to_string()];
+    let mut first = true;
+    let mut visited = 0;
+    while let Some(cat) = queue.pop() {
+        let title = format!("Category:{cat}");
+        let q = [
+            ("generator", "categorymembers"),
+            ("gcmtitle", title.as_str()),
+            ("gcmtype", "file"),
+            ("gcmlimit", "50"),
+        ];
+        let Ok(found) = commons_pages(http, &q, cap - out.len()).await else { break };
+        out.extend(found.into_iter().map(|(i, _)| i));
+        visited += 1;
+        if out.len() >= cap || visited > 6 {
+            break;
+        }
+        if first {
+            first = false;
+            // Listenin sonundan alınır: binalar ve logolar en önce gezilir.
+            queue = subcategories(http, None, &cat).await.unwrap_or_default();
+            queue.sort_by_key(|c| {
+                let c = fold(c);
+                ["logo", "building", "headquarter", "bina", "factor", "store", "branch"].iter().any(|w| c.contains(w))
+            });
+        }
+    }
+    out.truncate(cap);
+    out
+}
+
+/// Bağlı kurumların logoları, binaları ve ürünleri.
+pub async fn company_images(http: &Http, links: &[Connection], limit: usize) -> Vec<Image> {
+    use futures_util::{stream, StreamExt};
+    let links = &links[..links.len().min(60)];
+    let mut wanted: HashMap<String, (&'static str, &str)> = HashMap::new();
+    let mut titles: Vec<String> = vec![];
+    for l in links {
+        for (prop, group) in [("P154", "logo"), ("P18", "company")] {
+            for t in file_titles(&l.entity, prop) {
+                if wanted.insert(t.clone(), (group, &l.name)).is_none() {
+                    titles.push(t);
+                }
+            }
+        }
+    }
+    let mut known = vec![];
+    for chunk in titles.chunks(50) {
+        let joined = chunk.join("|");
+        for (mut i, _) in commons_pages(http, &[("titles", &joined)], 1).await.unwrap_or_default() {
+            // Kimlik yerine başlıkla eşlenir; uzantı `title` alanında olmadığı için adresten bakılmaz.
+            let Some((_, (group, name))) = wanted.iter().find(|(t, _)| {
+                t.trim_start_matches("File:").rsplit_once('.').is_some_and(|(stem, _)| stem == i.title)
+            }) else {
+                continue;
+            };
+            i.group = group;
+            i.about = name.to_string();
+            known.push(i);
+        }
+    }
+
+    let sources: Vec<(bool, String, String)> = links
+        .iter()
+        .filter_map(|l| Some((l.institution, l.name.clone(), text_value(&l.entity, "P373")?)))
+        .collect();
+    let firms = sources.iter().filter(|s| !s.0).count().max(1);
+    let firm_cap = (limit / firms).clamp(30, 200);
+    let mut lists: Vec<(usize, Vec<Image>)> = stream::iter(sources.into_iter().enumerate())
+        .map(|(n, (institution, name, cat))| {
+            let cap = if institution { 25 } else { firm_cap };
+            async move {
+                let mut found = company_category(http, &cat, cap).await;
+                for i in &mut found {
+                    i.group = if fold(&i.title).split(' ').any(|w| w.starts_with("logo")) { "logo" } else { "company" };
+                    i.about = name.clone();
+                }
+                (n, found)
+            }
+        })
+        .buffer_unordered(3)
+        .collect()
+        .await;
+    lists.sort_by_key(|l| l.0);
+
+    let total: usize = known.len() + lists.iter().map(|l| l.1.len()).sum::<usize>();
+    if total < limit {
+        let names: Vec<String> =
+            links.iter().filter(|l| !l.institution).take(4).map(|l| l.name.clone()).collect();
+        for name in names {
+            let mut found = openverse(http, std::slice::from_ref(&name), 1).await.unwrap_or_default();
+            for i in &mut found {
+                i.group = "company";
+                i.about = name.clone();
+            }
+            lists.push((0, found));
+        }
+    }
+
+    // Tek bir kurum listeyi doldurmasın diye her kurumdan sırayla bir resim alınır.
+    let mut iters: Vec<_> = lists.into_iter().map(|l| l.1.into_iter()).collect();
+    let mut mixed = vec![];
+    loop {
+        let before = mixed.len();
+        mixed.extend(iters.iter_mut().filter_map(|i| i.next()));
+        if mixed.len() == before {
+            break;
+        }
+    }
+    let mut seen = HashSet::new();
+    let mut all: Vec<Image> =
+        known.into_iter().chain(mixed).filter(|i| seen.insert(i.original.clone())).collect();
+    all.sort_by_key(|i| i.group != "logo");
+    all
+}
+
+/// Kişi, kurum ve ilgili resimleri tek listede birleştirir; kişi en az beşte üç pay alır.
+pub fn merge_images(own: Vec<Image>, firms: Vec<Image>, limit: usize) -> Vec<Image> {
+    let (person, related): (Vec<_>, Vec<_>) = own.into_iter().partition(|i| i.group == "person");
+    let share = limit.saturating_sub(firms.len()).max(limit * 3 / 5);
+    let mut seen = HashSet::new();
+    person
+        .into_iter()
+        .take(share)
+        .chain(firms)
+        .chain(related)
+        .filter(|i| seen.insert(i.original.clone()))
+        .take(limit)
+        .collect()
 }
 
 // ---------------------------------------------------------------- Haberler
@@ -496,7 +672,7 @@ static GDELT_LAST: tokio::sync::Mutex<Option<Instant>> = tokio::sync::Mutex::con
 async fn gdelt(http: &Http, subject: &Subject) -> Res<Vec<News>> {
     let query = format!("\"{}\"", subject.names[0].replace('"', " "));
     let mut last = GDELT_LAST.lock().await;
-    for _ in 0..3 {
+    for _ in 0..2 {
         if let Some(t) = *last {
             tokio::time::sleep(Duration::from_millis(5500).saturating_sub(t.elapsed())).await;
         }
@@ -510,7 +686,7 @@ async fn gdelt(http: &Http, subject: &Subject) -> Res<Vec<News>> {
                 ("sort", "datedesc"),
                 ("timespan", "3months"),
             ])
-            .timeout(Duration::from_secs(20))
+            .timeout(Duration::from_secs(16))
             .send()
             .await;
         *last = Some(Instant::now());
@@ -695,92 +871,225 @@ pub async fn news(http: &Http, subject: &Subject) -> Res<(Vec<News>, Option<Stri
 
 // ---------------------------------------------------------------- Şirketler
 
-pub async fn companies(http: &Http, subject: &Subject) -> Res<Vec<Company>> {
-    let Some(id) = &subject.id else { return Ok(vec![]) };
-    const ROLES: [(&str, &str); 6] = [
-        ("P112", "Kurucusu"),
-        ("P169", "CEO"),
-        ("P488", "Başkanı"),
-        ("P1037", "Yöneticisi"),
-        ("P3320", "Yönetim kurulu üyesi"),
-        ("P127", "Sahibi"),
-    ];
-    let query = format!(
-        "haswbstatement:{}",
-        ROLES.iter().map(|(p, _)| format!("{p}={id}")).collect::<Vec<_>>().join("|")
-    );
-    let hits = get_json(
+/// Aranan kişi veya kurumla bağlantılı bir kurum.
+#[derive(Clone)]
+pub struct Connection {
+    pub id: String,
+    pub name: String,
+    pub relation: String,
+    pub entity: Value,
+    /// Okul, takım, parti gibi: resimleri alınır ama şirket listesinde gösterilmez.
+    pub institution: bool,
+}
+
+const ROLES: [(&str, &str); 6] = [
+    ("P112", "Kurucusu"),
+    ("P169", "CEO"),
+    ("P488", "Başkanı"),
+    ("P1037", "Yöneticisi"),
+    ("P3320", "Yönetim kurulu üyesi"),
+    ("P127", "Sahibi"),
+];
+
+fn is_org(e: &Value) -> bool {
+    ["P452", "P1454", "P169", "P112", "P1128", "P159", "P488", "P749", "P355"]
+        .iter()
+        .any(|p| !values(e, p).is_empty())
+}
+
+fn is_human(e: &Value) -> bool {
+    ids(e, "P31").iter().any(|k| k == "Q5")
+}
+
+async fn statement_search(http: &Http, terms: &[String]) -> Res<Vec<String>> {
+    if terms.is_empty() {
+        return Ok(vec![]);
+    }
+    let data = get_json(
         http,
         WIKIDATA,
         &[
             ("action", "query"),
             ("format", "json"),
             ("list", "search"),
-            ("srsearch", &query),
+            ("srsearch", &format!("haswbstatement:{}", terms.join("|"))),
             ("srnamespace", "0"),
-            ("srlimit", "40"),
+            ("srlimit", "60"),
         ],
     )
     .await?;
-    let mut order: Vec<String> = hits["query"]["search"]
+    Ok(data["query"]["search"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|h| h["title"].as_str().map(String::from))
-        .collect();
-    let owned = ids(&subject.entity, "P1830");
-    let worked = ids(&subject.entity, "P108");
-    let is_org = |e: &Value| {
-        ["P452", "P1454", "P169", "P112", "P1128", "P159", "P488"].iter().any(|p| !values(e, p).is_empty())
-    };
-    let human = ids(&subject.entity, "P31").iter().any(|k| k == "Q5");
-    if !human && is_org(&subject.entity) {
-        order.insert(0, id.clone());
-    }
-    order.extend(owned.iter().take(20).cloned());
-    order.extend(worked.iter().take(20).cloned());
-    let mut seen = HashSet::new();
-    order.retain(|i| seen.insert(i.clone()));
+        .collect())
+}
 
-    let info = entities(http, &order, "labels|descriptions|claims").await?;
-    let refs: Vec<String> = order
+/// Doğrudan bağlı şirketler, onların çatı şirketleri ve aynı çatının altındakiler.
+pub async fn connections(http: &Http, subject: &Subject) -> Res<Vec<Connection>> {
+    const PROPS: &str = "labels|descriptions|claims";
+    let Some(id) = &subject.id else { return Ok(vec![]) };
+    let me = &subject.entity;
+    let mut out: Vec<Connection> = vec![];
+    let mut seen: HashSet<String> = HashSet::from([id.clone()]);
+    let mut add = |out: &mut Vec<Connection>, cid: &str, e: &Value, relation: String, institution: bool| {
+        let name = label(e, "labels");
+        if !name.is_empty() && !is_human(e) && seen.insert(cid.to_string()) {
+            out.push(Connection { id: cid.into(), name, relation, entity: e.clone(), institution });
+        }
+    };
+
+    // 1. Doğrudan bağlar ve aile şirketleri
+    let family = ids(me, "P53");
+    let mut terms: Vec<String> = ROLES.iter().map(|(p, _)| format!("{p}={id}")).collect();
+    terms.extend(family.iter().flat_map(|f| [format!("P127={f}"), format!("P112={f}")]));
+    let owned: Vec<String> = ids(me, "P1830").into_iter().take(20).collect();
+    let worked: Vec<String> = ids(me, "P108").into_iter().take(20).collect();
+    let mut order = statement_search(http, &terms).await?;
+    order.extend(owned.iter().chain(&worked).cloned());
+    let mut unique = HashSet::new();
+    order.retain(|i| i != id && unique.insert(i.clone()));
+    let info = entities(http, &order, PROPS).await?;
+
+    let mut holdings: Vec<String> = vec![];
+    // Çatı şirket yalnızca kurumun kendisinden ya da kişinin yönettiği şirketten aranır;
+    // sahibi olunan bir şirketin diğer ortakları aranan kişiyle ilgili değildir.
+    let mut climb: Vec<String> = vec![];
+    if !is_human(me) && is_org(me) {
+        holdings.push(id.clone());
+        climb.push(id.clone());
+    }
+    for cid in &order {
+        let Some(e) = info.get(cid) else { continue };
+        let mut roles: Vec<&str> =
+            ROLES.iter().filter(|(p, _)| ids(e, p).contains(id)).map(|(_, r)| *r).collect();
+        if owned.contains(cid) && !roles.contains(&"Sahibi") {
+            roles.push("Sahibi");
+        }
+        let kin = ["P127", "P112"].iter().any(|p| ids(e, p).iter().any(|x| family.contains(x)));
+        if roles.is_empty() && kin {
+            roles.push("Aile şirketi");
+        }
+        let controls = !roles.is_empty();
+        if worked.contains(cid) {
+            roles.push("Çalıştığı kurum");
+        }
+        if roles.is_empty() || !(is_org(e) || worked.contains(cid)) {
+            continue;
+        }
+        if controls && holdings.len() < 12 {
+            holdings.push(cid.clone());
+            if is_human(me) && !roles.contains(&"Sahibi") && !roles.contains(&"Kurucusu") {
+                climb.push(cid.clone());
+            }
+        }
+        add(&mut out, cid, e, roles.join(", "), false);
+    }
+
+    // 2. Çatı şirketler. Çok ortaklı şirketlerde ortaklar (fonlar gibi) çatı sayılmaz.
+    let above: Vec<String> = climb
         .iter()
-        .filter_map(|i| info.get(i))
-        .flat_map(|e| ["P452", "P159"].iter().flat_map(|p| ids(e, p).into_iter().take(3)).collect::<Vec<_>>())
+        .filter_map(|h| if h == id { Some(me) } else { info.get(h) })
+        .flat_map(|e| {
+            let owners = current_ids(e, "P127");
+            let owners = if owners.len() <= 2 { owners } else { vec![] };
+            current_ids(e, "P749").into_iter().chain(owners)
+        })
+        .filter(|p| p != id && !holdings.contains(p))
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .take(10)
+        .collect();
+    let mut names: HashMap<String, String> =
+        out.iter().map(|c| (c.id.clone(), c.name.clone())).collect();
+    names.insert(id.clone(), label(me, "labels"));
+    let mut everything = info;
+    for (pid, e) in entities(http, &above, PROPS).await? {
+        if is_org(&e) && !is_human(&e) {
+            names.insert(pid.clone(), label(&e, "labels"));
+            add(&mut out, &pid, &e, "Çatı şirket".into(), false);
+            holdings.push(pid.clone());
+            everything.insert(pid, e);
+        }
+    }
+
+    // 3. Çatının altındaki şirketler
+    let terms: Vec<String> =
+        holdings.iter().flat_map(|h| [format!("P749={h}"), format!("P127={h}")]).collect();
+    let mut below = statement_search(http, &terms).await?;
+    let listed: Vec<(String, String)> = holdings
+        .iter()
+        .filter_map(|h| Some((h, if h == id { me } else { everything.get(h)? })))
+        .flat_map(|(h, e)| current_ids(e, "P355").into_iter().map(move |c| (c, h.clone())))
+        .collect();
+    below.extend(listed.iter().map(|(c, _)| c.clone()));
+    let mut unique = HashSet::new();
+    below.retain(|i| i != id && !names.contains_key(i) && unique.insert(i.clone()));
+    below.truncate(60);
+    let children = entities(http, &below, PROPS).await?;
+    for cid in &below {
+        let Some(e) = children.get(cid) else { continue };
+        let parent = current_ids(e, "P749")
+            .into_iter()
+            .chain(current_ids(e, "P127"))
+            .chain(listed.iter().filter(|(c, _)| c == cid).map(|(_, h)| h.clone()))
+            .find_map(|p| holdings.contains(&p).then(|| names.get(&p).cloned()).flatten());
+        if let (Some(parent), true) = (parent, is_org(e)) {
+            add(&mut out, cid, e, format!("Bağlı olduğu şirket: {parent}"), false);
+        }
+    }
+
+    // 4. Okul, takım, parti ve üyelikler: yalnızca resimleri için
+    let schools: Vec<String> = ["P54", "P69", "P102", "P463"]
+        .iter()
+        .flat_map(|p| ids(me, p).into_iter().take(4))
+        .collect();
+    let info = entities(http, &schools, PROPS).await?;
+    for cid in &schools {
+        if let Some(e) = info.get(cid) {
+            add(&mut out, cid, e, String::new(), true);
+        }
+    }
+    Ok(out)
+}
+
+/// Aranan şeyin kendisi bir kurumsa onu da bağlantı biçiminde verir.
+pub fn itself(subject: &Subject) -> Connection {
+    Connection {
+        id: subject.id.clone().unwrap_or_default(),
+        name: label(&subject.entity, "labels"),
+        relation: "Aranan kurum".into(),
+        entity: subject.entity.clone(),
+        institution: is_human(&subject.entity) || !is_org(&subject.entity),
+    }
+}
+
+pub async fn companies(http: &Http, subject: &Subject, links: &[Connection]) -> Res<Vec<Company>> {
+    let own = itself(subject);
+    let list: Vec<&Connection> =
+        std::iter::once(&own).chain(links).filter(|c| !c.institution && !c.name.is_empty()).collect();
+    let refs: Vec<String> = list
+        .iter()
+        .flat_map(|c| ["P452", "P159"].iter().flat_map(|p| ids(&c.entity, p).into_iter().take(3)))
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
     let names = labels(http, &refs).await?;
-
-    Ok(order
-        .iter()
-        .filter_map(|cid| {
-            let e = info.get(cid)?;
-            let name = label(e, "labels");
-            let mut roles: Vec<&str> =
-                ROLES.iter().filter(|(p, _)| ids(e, p).contains(id)).map(|(_, r)| *r).collect();
-            if owned.contains(cid) && !roles.contains(&"Sahibi") {
-                roles.push("Sahibi");
-            }
-            if worked.contains(cid) {
-                roles.push("Çalıştığı kurum");
-            }
-            if cid == id {
-                roles = vec!["Aranan kurum"];
-            }
-            if name.is_empty() || roles.is_empty() || !(is_org(e) || worked.contains(cid)) {
-                return None;
-            }
-            Some(Company {
-                name,
-                relation: roles.join(", "),
+    Ok(list
+        .into_iter()
+        .map(|c| {
+            let e = &c.entity;
+            Company {
+                name: c.name.clone(),
+                relation: c.relation.clone(),
                 description: label(e, "descriptions"),
                 industry: join_labels(&ids(e, "P452"), &names, 3),
                 founded: values(e, "P571").first().and_then(|v| wikidata_date(v)).unwrap_or_default(),
                 place: join_labels(&ids(e, "P159"), &names, 1),
                 website: text_value(e, "P856").unwrap_or_default(),
-                page: format!("https://www.wikidata.org/wiki/{cid}"),
-            })
+                page: format!("https://www.wikidata.org/wiki/{}", c.id),
+            }
         })
         .collect())
 }
@@ -918,6 +1227,39 @@ mod tests {
     }
 
     #[test]
+    fn merging_keeps_room_for_the_person() {
+        let img = |n: usize, group| Image {
+            id: format!("{group}{n}"),
+            group,
+            about: String::new(),
+            title: String::new(),
+            thumb: String::new(),
+            original: format!("{group}{n}"),
+            large: String::new(),
+            width: 0,
+            height: 0,
+            page: String::new(),
+            author: String::new(),
+            license: String::new(),
+            license_url: String::new(),
+            provider: String::new(),
+        };
+        let many = |g, n| (0..n).map(|i| img(i, g)).collect::<Vec<_>>();
+        let count = |l: &[Image], g| l.iter().filter(|i| i.group == g).count();
+        let full = merge_images(many("person", 500), many("logo", 500), 200);
+        assert_eq!((full.len(), count(&full, "person"), count(&full, "logo")), (200, 120, 80));
+        let few = merge_images([many("person", 5), many("related", 9)].concat(), many("logo", 3), 200);
+        assert_eq!((few.len(), count(&few, "related")), (17, 9));
+    }
+
+    #[test]
+    fn ended_ownership_is_ignored() {
+        let claim = |id: &str, q: Value| json!({"rank": "normal", "qualifiers": q, "mainsnak": {"datavalue": {"value": {"id": id}}}});
+        let e = json!({"claims": {"P127": [claim("Q1", json!({"P582": [{}]})), claim("Q2", json!({}))]}});
+        assert_eq!(current_ids(&e, "P127"), ["Q2"]);
+    }
+
+    #[test]
     fn only_portrait_subcategories() {
         assert!(is_portrait_subcategory("Barack Obama", "Barack Obama in 2009"));
         assert!(is_portrait_subcategory("Barack Obama", "Barack Obama by year"));
@@ -961,29 +1303,47 @@ mod tests {
         assert!(!list.is_empty());
     }
 
-    async fn show_companies(q: &str) {
+    async fn show_companies(q: &str, limit: usize) {
         let http = crate::net::client();
         let t = Instant::now();
         let c = candidates(&http, q).await.unwrap();
         println!("{q} → {} ({:?})", c[0].description, t.elapsed());
         let sub = subject(&http, q, Some(c[0].id.clone())).await.unwrap();
-        let list = companies(&http, &sub).await.unwrap();
+        let mut near = connections(&http, &sub).await.unwrap();
+        let list = companies(&http, &sub, &near).await.unwrap();
+        near.extend(Some(itself(&sub)).filter(|c| !c.institution));
         println!("{} kayıt ({:?})", list.len(), t.elapsed());
         for x in &list {
             println!("  {} | {} | {} | {} | {}", x.name, x.relation, x.industry, x.founded, x.place);
         }
         assert!(!list.is_empty());
+        let (own, firms) = tokio::join!(images(&http, &sub, limit), company_images(&http, &near, limit));
+        let all = merge_images(own.unwrap(), firms, limit);
+        println!("{} resim ({:?})", all.len(), t.elapsed());
+        for g in ["person", "logo", "company", "related"] {
+            let of: Vec<_> = all.iter().filter(|i| i.group == g).collect();
+            println!("== {g}: {}", of.len());
+            for i in of.iter().take(14) {
+                println!("  [{}] {}", i.about, i.title);
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_group_of_companies() {
+        show_companies("Ali Koç", 200).await;
     }
 
     #[tokio::test]
     #[ignore]
     async fn live_companies_of_person() {
-        show_companies("Elon Musk").await;
+        show_companies("Elon Musk", 1000).await;
     }
 
     #[tokio::test]
     #[ignore]
     async fn live_company_itself() {
-        show_companies("Baykar").await;
+        show_companies("Baykar", 200).await;
     }
 }
