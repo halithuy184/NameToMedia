@@ -20,6 +20,7 @@ NameToMedia, yazdığınız kişi ya da şirket hakkında açık kaynakları tar
 ## Neler yapar?
 
 - **Resim ağırlıklı arama.** Kişinin fotoğrafları önce gelir. Aynı adı taşıyan sokak, okul gibi sonuçlar ayıklanır.
+- **İsteğe bağlı web resimleri.** Açarsanız haber siteleri gibi sıradan sayfalardaki, telifli olabilecek resimleri de arar. Başta kapalıdır.
 - **Bağlı şirketler.** Kişinin yönettiği veya sahibi olduğu şirketlerin logolarını ve binalarını da bulur. Bir holdingin alt şirketlerine kadar iner.
 - **Sınırı siz koyarsınız.** Arama başına en fazla kaç resim istediğinizi yazarsınız (10 ile 5000 arası).
 - **Ne istediğinizi seçersiniz.** Resimler, biyografi, şirketler, haberler ve bağlantılar ayrı ayrı açılıp kapanır.
@@ -49,11 +50,12 @@ Windows'ta program `Program Files` klasörüne kurulur, bu yüzden kurulum yöne
 | Ne | Kaynak |
 | --- | --- |
 | Resimler | Wikimedia Commons, Openverse, Wikipedia maddeleri |
+| Web resimleri (isteğe bağlı) | Wikipedia maddelerinin kaynak gösterdiği sayfalar, resmî site ve oradaki ilgili sayfalar |
 | Şirketler ve kurumlar | Wikidata, Wikipedia |
 | Biyografi ve bağlantılar | Wikipedia, Wikidata |
 | Haberler | GDELT (son üç ay) ve Wikipedia'da kaynak gösterilen haberler |
 
-Yalnızca serbest lisanslı resimler toplanır. Az bilinen kişilerin serbest lisanslı fotoğrafı az olabilir, bu durumda yazdığınız sınırdan daha az sonuç gelir.
+Siz değiştirmedikçe yalnızca serbest lisanslı resimler toplanır. Az bilinen kişilerin serbest lisanslı fotoğrafı az olabilir. "Web resimleri" seçeneği açıkken daha fazla sonuç gelir, ama bu resimlerin hakları sahiplerine aittir ve yayımlamak için izin gerekebilir. Program sitelerin `robots.txt` kurallarına uyar.
 
 Resimlerin çoğu, yayımlandığında yapanın adının ve lisansının belirtilmesini ister. Yayımlayacaksanız "Kaynakça ekle" seçeneğini açın. Logoların marka hakları sahiplerine aittir.
 

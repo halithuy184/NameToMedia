@@ -193,6 +193,12 @@ pub async fn candidates(http: &Http, name: &str) -> Res<Vec<Candidate>> {
     Ok(ranked.into_iter().take(6).map(|r| r.1).collect())
 }
 
+impl Subject {
+    pub fn websites(&self) -> Vec<String> {
+        text_value(&self.entity, "P856").into_iter().collect()
+    }
+}
+
 pub async fn subject(http: &Http, query: &str, id: Option<String>) -> Res<Subject> {
     let mut out = Subject { id: id.clone(), ..Default::default() };
     if let Some(id) = id {
@@ -725,14 +731,18 @@ pub async fn company_images(http: &Http, links: &[Connection], limit: usize) -> 
     all
 }
 
-/// Kişi, kurum ve ilgili resimleri tek listede birleştirir; kişi en az beşte üç pay alır.
-pub fn merge_images(own: Vec<Image>, firms: Vec<Image>, limit: usize) -> Vec<Image> {
+/// Bütün resimleri tek listede birleştirir. Kişinin kendi resimleri en az beşte üç pay alır;
+/// istenmişse web resimlerine de yer ayrılır.
+pub fn merge_images(own: Vec<Image>, web: Vec<Image>, firms: Vec<Image>, limit: usize) -> Vec<Image> {
     let (person, related): (Vec<_>, Vec<_>) = own.into_iter().partition(|i| i.group == "person");
-    let share = limit.saturating_sub(firms.len()).max(limit * 3 / 5);
+    let web_share = web.len().min(limit.saturating_sub(person.len() + firms.len()).max(limit / 4));
+    let rest = limit - web_share;
+    let share = rest.saturating_sub(firms.len()).max(rest * 3 / 5);
     let mut seen = HashSet::new();
     person
         .into_iter()
         .take(share)
+        .chain(web.into_iter().take(web_share))
         .chain(firms)
         .chain(related)
         .filter(|i| seen.insert(i.original.clone()))
@@ -1402,10 +1412,12 @@ mod tests {
         };
         let many = |g, n| (0..n).map(|i| img(i, g)).collect::<Vec<_>>();
         let count = |l: &[Image], g| l.iter().filter(|i| i.group == g).count();
-        let full = merge_images(many("person", 500), many("logo", 500), 200);
+        let full = merge_images(many("person", 500), vec![], many("logo", 500), 200);
         assert_eq!((full.len(), count(&full, "person"), count(&full, "logo")), (200, 120, 80));
-        let few = merge_images([many("person", 5), many("related", 9)].concat(), many("logo", 3), 200);
+        let few = merge_images([many("person", 5), many("related", 9)].concat(), vec![], many("logo", 3), 200);
         assert_eq!((few.len(), count(&few, "related")), (17, 9));
+        let web = merge_images(many("person", 500), many("web", 500), many("logo", 500), 200);
+        assert_eq!((web.len(), count(&web, "person"), count(&web, "web"), count(&web, "logo")), (200, 90, 50, 60));
     }
 
     #[test]
@@ -1474,7 +1486,7 @@ mod tests {
         }
         assert!(!list.is_empty());
         let (own, firms) = tokio::join!(images(&http, &sub, limit), company_images(&http, &near, limit));
-        let all = merge_images(own.unwrap(), firms, limit);
+        let all = merge_images(own.unwrap(), vec![], firms, limit);
         println!("{} resim ({:?})", all.len(), t.elapsed());
         for g in ["person", "logo", "company", "related"] {
             let of: Vec<_> = all.iter().filter(|i| i.group == g).collect();

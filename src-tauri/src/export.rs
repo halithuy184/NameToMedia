@@ -49,6 +49,7 @@ fn group_folder(group: &str) -> &'static str {
         "logo" => "Logolar/",
         "company" => "Şirketler ve kurumlar/",
         "related" => "İlgili resimler/",
+        "web" => "Web resimleri (telifli olabilir)/",
         _ => "",
     }
 }
@@ -151,7 +152,7 @@ pub async fn run(
 
     if plan.categories.images && !chosen.is_empty() {
         let dir = folder.join("Resimler");
-        for group in ["person", "logo", "company", "related"] {
+        for group in ["person", "logo", "company", "related", "web"] {
             if chosen.iter().any(|i| i.group == group) {
                 tokio::fs::create_dir_all(dir.join(group_folder(group))).await.map_err(disk)?;
             }
@@ -426,7 +427,7 @@ mod tests {
         let near = sources::connections(&http, &sub).await.unwrap();
         let own = sources::images(&http, &sub, 200).await.unwrap();
         let firms = sources::company_images(&http, &near, 200).await;
-        let images = sources::merge_images(own, firms, 200);
+        let images = sources::merge_images(own, vec![], firms, 200);
         let results = Results { name: "Ali Koç".into(), images: images.clone(), ..Default::default() };
         let root = std::env::temp_dir().join(format!("ntm-live-{}", std::process::id()));
         let plan = Plan {

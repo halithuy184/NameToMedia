@@ -10,7 +10,7 @@ pub struct Candidate {
 #[derive(Clone, Debug, Serialize)]
 pub struct Image {
     pub id: String,
-    /// "person", "logo", "company" veya "related"
+    /// "person", "logo", "company", "related" veya "web"
     pub group: &'static str,
     /// Resmin ait olduğu kurum; kişinin kendi resimlerinde boştur.
     pub about: String,
@@ -76,6 +76,8 @@ pub struct Categories {
     pub images: bool,
     /// Bağlı kurumların logoları ve binaları
     pub company_images: bool,
+    /// Sıradan web sayfalarındaki, telifli olabilecek resimler; kullanıcı açmadıkça taranmaz.
+    pub web_images: bool,
     pub news: bool,
     pub companies: bool,
     pub bio: bool,
@@ -84,7 +86,7 @@ pub struct Categories {
 
 impl Default for Categories {
     fn default() -> Self {
-        Self { images: true, company_images: true, news: true, companies: true, bio: true, links: true }
+        Self { images: true, company_images: true, web_images: false, news: true, companies: true, bio: true, links: true }
     }
 }
 

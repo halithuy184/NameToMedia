@@ -3,6 +3,7 @@ mod model;
 mod net;
 mod sources;
 mod text;
+mod web;
 
 use model::*;
 use serde::{Deserialize, Serialize};
@@ -195,22 +196,34 @@ async fn search(
             return;
         }
         let own = sources::images(http, &subject, limit).await;
-        if !cats.company_images {
-            publish!("images", images, own.map(|i| (sources::merge_images(i, vec![], limit), None)));
+        if !cats.company_images && !cats.web_images {
+            publish!("images", images, own.map(|i| (sources::merge_images(i, vec![], vec![], limit), None)));
             return;
         }
-        // Kişinin resimleri hemen gösterilir, kurumlarınki arkadan eklenir.
+        // Kişinin resimleri hemen gösterilir, kurumlarınki ve web resimleri arkadan eklenir.
         if let Ok(own) = &own {
-            let first = sources::merge_images(own.clone(), vec![], limit);
+            let first = sources::merge_images(own.clone(), vec![], vec![], limit);
             publish!("images", images, Ok::<_, String>((first, None)), true);
         }
-        let mut links = near().await.unwrap_or_default();
-        let own_company = Some(sources::itself(&subject)).filter(|c| !c.institution);
-        links.splice(0..0, own_company);
-        let firms = sources::company_images(http, &links, limit).await;
+        let firms = async {
+            if !cats.company_images {
+                return vec![];
+            }
+            let mut links = near().await.unwrap_or_default();
+            let own_company = Some(sources::itself(&subject)).filter(|c| !c.institution);
+            links.splice(0..0, own_company);
+            sources::company_images(http, &links, limit).await
+        };
+        let web = async {
+            match cats.web_images {
+                true => web::images(http, &subject, limit).await,
+                false => vec![],
+            }
+        };
+        let (firms, web) = tokio::join!(firms, web);
         let all = match own {
-            Err(e) if firms.is_empty() => Err(e),
-            own => Ok((sources::merge_images(own.unwrap_or_default(), firms, limit), None)),
+            Err(e) if firms.is_empty() && web.is_empty() => Err(e),
+            own => Ok((sources::merge_images(own.unwrap_or_default(), web, firms, limit), None)),
         };
         publish!("images", images, all);
     };

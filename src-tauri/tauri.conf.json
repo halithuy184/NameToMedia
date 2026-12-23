@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "NameToMedia",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "identifier": "com.huysoftware.nametomedia",
   "build": { "frontendDist": "../src" },
   "app": {
@@ -10,14 +10,14 @@
       {
         "title": "NameToMedia",
         "width": 1120,
-        "height": 780,
+        "height": 820,
         "minWidth": 720,
         "minHeight": 560,
         "center": true
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: https://thumb.wikimedia.org https://upload.wikimedia.org https://api.openverse.org; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
     }
   },
   "bundle": {

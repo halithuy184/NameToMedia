@@ -4,13 +4,13 @@ const { listen } = window.__TAURI__.event;
 const $ = (id) => document.getElementById(id);
 
 const CATEGORIES = [
-  ["images", "Resimler", "Bu isimle serbest lisanslı resim bulunamadı."],
+  ["images", "Resimler", "Bu isimle resim bulunamadı."],
   ["bio", "Biyografi", "Bu isim için biyografi bulunamadı."],
   ["companies", "Şirketler", "Bu isimle bağlantılı şirket bulunamadı."],
   ["news", "Haberler", "Bu isimle ilgili haber bulunamadı."],
   ["links", "Bağlantılar", "Bu isim için resmî bağlantı bulunamadı."],
 ];
-const GROUPS = [["all", "Tümü"], ["person", "Kendisi"], ["logo", "Logolar"], ["company", "Şirketler ve kurumlar"], ["related", "İlgili"]];
+const GROUPS = [["all", "Tümü"], ["person", "Kendisi"], ["logo", "Logolar"], ["company", "Şirketler ve kurumlar"], ["related", "İlgili"], ["web", "Web"]];
 
 let settings;
 let token = 0;          // yalnızca son aramanın sonuçları ekrana yazılır
@@ -44,6 +44,7 @@ function applySettings() {
   document.querySelector(`[name=theme][value="${settings.theme}"]`).checked = true;
   $("folder").textContent = settings.folder;
   document.querySelector("[data-cat=companyImages]").disabled = !settings.categories.images;
+  document.querySelector("[data-cat=webImages]").disabled = !settings.categories.images;
   $("limit").disabled = !settings.categories.images;
   $("limit").value = settings.imageLimit;
   $("size").value = settings.originalSize ? "original" : "large";
@@ -131,9 +132,9 @@ function frame(i, number) {
   box.onchange = () => { box.checked ? excluded.delete(i.id) : excluded.add(i.id); renderBar(); };
   const caption = settings.bibliography
     ? dots(i.author || "Yapanı bilinmiyor", i.license, i.provider)
-    : i.about || i.title;
+    : i.group === "web" ? i.provider : i.about || i.title;
   return el("label", { className: `pic ${i.group}`, title: i.title }, box,
-    el("span", { className: "shot" }, el("img", { src: i.thumb, alt: "", loading: "lazy", decoding: "async" })),
+    el("span", { className: "shot" }, el("img", { src: i.thumb, alt: "", loading: "lazy", decoding: "async", referrerPolicy: "no-referrer" })),
     el("span", { className: "cap" }, el("b", {}, String(number)), el("span", {}, caption)));
 }
 
@@ -221,7 +222,7 @@ function renderPanel() {
     const text = key === "news" ? "Haberler taranıyor, bir dakika sürebilir." : "Aranıyor";
     return panel.replaceChildren(el("p", { className: "note wait" }, text));
   }
-  const more = part.partial ? el("p", { className: "note wait" }, "Bağlı şirketlerin logoları ve binaları aranıyor") : "";
+  const more = part.partial ? el("p", { className: "note wait" }, "Daha fazla resim aranıyor") : "";
   if (isEmpty(part.items)) return panel.replaceChildren(more || el("p", { className: "note" }, part.note || none));
   const top = panel.scrollTop;
   panel.replaceChildren(...[more, views[key](part.items), part.note ? el("p", { className: "note" }, part.note) : ""].filter(Boolean));

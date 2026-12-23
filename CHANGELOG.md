@@ -1,5 +1,12 @@
 # Sürüm notları
 
+## 0.4.0
+
+- Yeni "Web resimleri (telifli olabilir)" düğmesi: açınca haber siteleri ve resmî siteler gibi sıradan sayfalardaki resimler de aranıyor. Başta kapalı gelir.
+- Bu sayede serbest lisanslı fotoğrafı az olan isimlerde çok daha fazla resim bulunuyor.
+- Web resimleri ayrı bir filtrede gösteriliyor ve ayrı bir klasöre iniyor. Kaynakçada "Telifli olabilir" diye işaretleniyor.
+- Aynı fotoğrafın farklı boylardaki kopyaları ayıklanıyor, en büyüğü kalıyor.
+
 ## 0.3.0
 
 - Kişinin okuduğu okulların binaları artık sonuçlara karışmıyor. Yalnızca adı geçen kurumlardan sadece logo ve ana resim alınıyor.
